@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { X, Upload, AlertCircle, CheckCircle, AlertTriangle } from "lucide-react";
 import { API_BASE } from "../lib/utils";
 
-export function CsvImportModal({ userId, onClose, onImported }) {
+export function CsvImportModal({ onClose, onImported }) {
   const [file, setFile] = useState(null);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -25,8 +25,9 @@ export function CsvImportModal({ userId, onClose, onImported }) {
     formData.append("file", file);
 
     try {
-      const res = await fetch(`${API_BASE}/api/import/csv?user_id=${userId}`, {
+      const res = await fetch(`${API_BASE}/api/import/csv`, {
         method: "POST",
+        credentials: "include",
         body: formData,
       });
       const data = await res.json();

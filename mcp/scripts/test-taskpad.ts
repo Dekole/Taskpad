@@ -187,12 +187,17 @@ async function main() {
     record("R10", "SKIP", `${VAULT_DIR} is not a git repo yet`);
   }
 
-  // R13 — /api/pad must not be reachable publicly (Execution 1 Block 5 hardening)
+  // R13 — public /api/pad must refuse callers without a login session or the
+  // service token. It is routed publicly since the Taskpad page (req 0.2) uses it;
+  // before that it was blocked at the edge (Execution 1 Block 5 hardening).
   try {
-    const res = await fetch(`${BASE}/api/pad`, { method: "GET" });
-    res.status === 404 || res.status === 403
-      ? record("R13", "PASS", `/api/pad blocked at the edge (HTTP ${res.status})`)
-      : record("R13", "FAIL", `/api/pad reachable from the public internet (HTTP ${res.status})`);
+    const statuses: number[] = [];
+    for (const query of ["", `?user_id=${encodeURIComponent(process.env.TASKPAD_USER_ID ?? "x")}`]) {
+      statuses.push((await fetch(`${BASE}/api/pad${query}`, { method: "GET" })).status);
+    }
+    statuses.every((s) => s === 401 || s === 403 || s === 404)
+      ? record("R13", "PASS", `/api/pad refuses anonymous callers (HTTP ${statuses.join(", ")})`)
+      : record("R13", "FAIL", `/api/pad answered an anonymous caller (HTTP ${statuses.join(", ")})`);
   } catch {
     record("R13", "PASS", "/api/pad not reachable (connection refused/no route)");
   }

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Boolean, Integer, ForeignKey, Text
+from sqlalchemy import JSON, Column, String, Boolean, Integer, ForeignKey, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from app.db.database import Base
 
@@ -37,5 +37,7 @@ class Pad(Base):
     content = Column(Text, default="")
     summary = Column(Text, nullable=True)
     summary_updated_at = Column(String, nullable=True)
-    metadata_json = Column(JSONB, default=dict)
+    # JSONB on Postgres (production); plain JSON elsewhere, so tests can run on SQLite.
+    metadata_json = Column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     last_modified = Column(String, default="")
+    deleted_at = Column(String, nullable=True)  # soft delete (req 3.2); NULL = live

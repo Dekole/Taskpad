@@ -8,6 +8,18 @@ DATETIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 MAX_DEPTH = 5
 
 
+class VersionConflict(Exception):
+    """The note changed on the server since the client loaded it (req 6.7)."""
+
+    def __init__(self, current: dict):
+        super().__init__("Note changed elsewhere")
+        self.current = current
+
+
+def _live(query):
+    return query.filter(Pad.deleted_at.is_(None))
+
+
 def _now_str() -> str:
     return datetime.now(timezone.utc).strftime(DATETIME_FMT)
 
@@ -32,7 +44,7 @@ def create_pad(db: Session, user_id: str, parent_id: str | None, type: str, name
                 content: str = "", metadata_json: dict | None = None) -> dict | None:
     depth = 1
     if parent_id is not None:
-        parent = db.query(Pad).filter(Pad.id == parent_id, Pad.user_id == user_id).first()
+        parent = _live(db.query(Pad).filter(Pad.id == parent_id, Pad.user_id == user_id)).first()
         if not parent:
             return None
         depth = parent.depth + 1
@@ -58,7 +70,7 @@ def create_pad(db: Session, user_id: str, parent_id: str | None, type: str, name
 
 def list_pad(db: Session, user_id: str, type: str | None = None, parent_id: str | None = None,
              root_only: bool = False) -> list[dict]:
-    query = db.query(Pad).filter(Pad.user_id == user_id)
+    query = _live(db.query(Pad).filter(Pad.user_id == user_id))
     if root_only:
         query = query.filter(Pad.parent_id.is_(None))
     elif parent_id is not None:
@@ -69,23 +81,23 @@ def list_pad(db: Session, user_id: str, type: str | None = None, parent_id: str 
 
 
 def get_pad_with_children(db: Session, user_id: str, pad_id: str) -> dict | None:
-    pad = db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id).first()
+    pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
-    children = db.query(Pad).filter(Pad.parent_id == pad_id, Pad.user_id == user_id).all()
+    children = _live(db.query(Pad).filter(Pad.parent_id == pad_id, Pad.user_id == user_id)).all()
     result = _serialize(pad)
     result["children"] = [_serialize(c) for c in children]
     return result
 
 
 def get_pad_tree(db: Session, user_id: str, root_id: str) -> dict | None:
-    root = db.query(Pad).filter(Pad.id == root_id, Pad.user_id == user_id).first()
+    root = _live(db.query(Pad).filter(Pad.id == root_id, Pad.user_id == user_id)).first()
     if not root:
         return None
 
     def build(node: Pad) -> dict:
         d = _serialize(node)
-        kids = db.query(Pad).filter(Pad.parent_id == node.id, Pad.user_id == user_id).all()
+        kids = _live(db.query(Pad).filter(Pad.parent_id == node.id, Pad.user_id == user_id)).all()
         d["children"] = [build(k) for k in kids]
         return d
 
@@ -93,7 +105,7 @@ def get_pad_tree(db: Session, user_id: str, root_id: str) -> dict | None:
 
 
 def search_pad(db: Session, user_id: str, q: str, parent_id: str | None = None) -> list[dict]:
-    query = db.query(Pad).filter(Pad.user_id == user_id)
+    query = _live(db.query(Pad).filter(Pad.user_id == user_id))
     if parent_id is not None:
         query = query.filter(Pad.parent_id == parent_id)
     like = f"%{q}%"
@@ -103,10 +115,13 @@ def search_pad(db: Session, user_id: str, q: str, parent_id: str | None = None) 
     return [_serialize(p) for p in query.all()]
 
 
-def update_pad(db: Session, user_id: str, pad_id: str, updates: dict) -> dict | None:
-    pad = db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id).first()
+def update_pad(db: Session, user_id: str, pad_id: str, updates: dict,
+               expected_last_modified: str | None = None) -> dict | None:
+    pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
+    if expected_last_modified is not None and expected_last_modified != (pad.last_modified or ""):
+        raise VersionConflict(_serialize(pad))
     if "name" in updates:
         pad.name = updates["name"]
     if "content" in updates:
@@ -120,7 +135,7 @@ def update_pad(db: Session, user_id: str, pad_id: str, updates: dict) -> dict | 
 
 
 def update_pad_summary(db: Session, user_id: str, pad_id: str, summary: str) -> dict | None:
-    pad = db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id).first()
+    pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
     pad.summary = summary
@@ -133,12 +148,12 @@ def update_pad_summary(db: Session, user_id: str, pad_id: str, summary: str) -> 
 def move_pad(db: Session, user_id: str, pad_id: str, new_parent_id: str | None) -> dict | None:
     # Note: does not cascade depth updates to descendants. Not exercised this round
     # (no client calls /move yet) - revisit if move_pad becomes a real MCP tool.
-    pad = db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id).first()
+    pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
     depth = 1
     if new_parent_id is not None:
-        parent = db.query(Pad).filter(Pad.id == new_parent_id, Pad.user_id == user_id).first()
+        parent = _live(db.query(Pad).filter(Pad.id == new_parent_id, Pad.user_id == user_id)).first()
         if not parent:
             return None
         depth = parent.depth + 1
@@ -147,6 +162,32 @@ def move_pad(db: Session, user_id: str, pad_id: str, new_parent_id: str | None) 
     pad.parent_id = new_parent_id
     pad.depth = depth
     pad.last_modified = _now_str()
+    db.commit()
+    db.refresh(pad)
+    return _serialize(pad)
+
+
+def delete_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
+    """Soft-delete a note so Undo can restore it (req 3.2). Folders can't be deleted."""
+    pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
+    if not pad:
+        return None
+    if pad.type != "note":
+        raise ValueError("Only notes can be deleted")
+    pad.deleted_at = _now_str()
+    db.commit()
+    db.refresh(pad)
+    return _serialize(pad)
+
+
+def restore_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
+    """Undo a delete: same id, content and last_modified, so it returns to its place."""
+    pad = db.query(Pad).filter(
+        Pad.id == pad_id, Pad.user_id == user_id, Pad.deleted_at.is_not(None)
+    ).first()
+    if not pad:
+        return None
+    pad.deleted_at = None
     db.commit()
     db.refresh(pad)
     return _serialize(pad)

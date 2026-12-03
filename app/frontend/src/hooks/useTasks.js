@@ -1,17 +1,17 @@
 import { useState, useEffect, useCallback } from "react";
 import { api } from "../lib/api";
 
-export function useTasks(userId, onUnauthorized) {
+export function useTasks(enabled, onUnauthorized) {
   const [tasks, setTasks] = useState({ active: [], done: [], backlog: [], expired: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   const fetchTasks = useCallback(async () => {
-    if (!userId) return;
+    if (!enabled) return;
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getTasks(userId);
+      const data = await api.getTasks();
       setTasks(data);
     } catch (e) {
       if (e.status === 401) {
@@ -22,17 +22,17 @@ export function useTasks(userId, onUnauthorized) {
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [enabled]);
 
   useEffect(() => { fetchTasks(); }, [fetchTasks]);
 
   const createTask = async (title, category, due_date) => {
-    const task = await api.createTask(userId, { title, category, due_date });
+    const task = await api.createTask({ title, category, due_date });
     setTasks((prev) => ({ ...prev, active: [...prev.active, task] }));
   };
 
   const updateTask = async (taskId, updates) => {
-    const updated = await api.updateTask(userId, taskId, updates);
+    const updated = await api.updateTask(taskId, updates);
     setTasks((prev) => {
       const next = { active: [], done: [], backlog: [], expired: [] };
       for (const section of ["active", "done", "backlog", "expired"]) {
@@ -51,7 +51,7 @@ export function useTasks(userId, onUnauthorized) {
   };
 
   const resetStale = async (taskId) => {
-    const updated = await api.resetStale(userId, taskId);
+    const updated = await api.resetStale(taskId);
     setTasks((prev) => ({
       ...prev,
       active: prev.active.map((t) => (t.id === taskId ? updated : t)),
@@ -62,7 +62,7 @@ export function useTasks(userId, onUnauthorized) {
   };
 
   const reorder = async (status, orderedIds) => {
-    await api.reorder(userId, status, orderedIds);
+    await api.reorder(status, orderedIds);
     setTasks((prev) => ({
       ...prev,
       [status]: orderedIds.map((id) => prev[status].find((t) => t.id === id)).filter(Boolean),
@@ -70,7 +70,7 @@ export function useTasks(userId, onUnauthorized) {
   };
 
   const deleteTask = async (taskId) => {
-    await api.deleteTask(userId, taskId);
+    await api.deleteTask(taskId);
     setTasks((prev) => ({
       active: prev.active.filter((t) => t.id !== taskId),
       done: prev.done.filter((t) => t.id !== taskId),

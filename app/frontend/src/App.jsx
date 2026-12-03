@@ -5,52 +5,28 @@ import { TaskSection } from "./components/TaskSection";
 import { CsvImportModal } from "./components/CsvImportModal";
 import { LandingPage } from "./components/LandingPage";
 import { useTasks } from "./hooks/useTasks";
-import { API_BASE } from "./lib/utils";
-
-function parseUserFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const userId = params.get("user_id");
-  const email = params.get("email");
-  const name = params.get("name");
-  return userId ? { userId, email, name } : null;
-}
-
-function loadStoredUser() {
-  try {
-    const raw = localStorage.getItem("task_app_user");
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
+import { api } from "./lib/api";
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [activeTab, setActiveTab] = useState("done");
   const [showImport, setShowImport] = useState(false);
 
+  // Who is logged in comes from the session cookie, never from the URL (req 0.2).
   useEffect(() => {
-    const fromUrl = parseUserFromUrl();
-    if (fromUrl) {
-      localStorage.setItem("task_app_user", JSON.stringify(fromUrl));
-      setUser(fromUrl);
-      window.history.replaceState({}, "", "/");
-    } else {
-      const stored = loadStoredUser();
-      if (stored) setUser(stored);
-    }
+    // Drop the old login redirect's ?user_id=&email=&name= and the old stored copy.
+    if (window.location.search) window.history.replaceState({}, "", "/");
+    localStorage.removeItem("task_app_user");
+    api.me().then(setUser).catch(() => setUser(null));
   }, []);
 
   const handleLogout = async () => {
-    if (user) {
-      await fetch(`${API_BASE}/api/auth/logout`).catch(() => {});
-      localStorage.removeItem("task_app_user");
-      setUser(null);
-    }
+    await api.logout().catch(() => {});
+    setUser(null);
   };
 
   const { tasks, loading, error, fetchTasks, createTask, updateTask, resetStale, reorder, deleteTask } =
-    useTasks(user?.userId, handleLogout);
+    useTasks(Boolean(user), handleLogout);
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -159,7 +135,6 @@ export default function App() {
 
       {showImport && (
         <CsvImportModal
-          userId={user?.userId}
           onClose={() => setShowImport(false)}
           onImported={() => { setShowImport(false); fetchTasks(); }}
         />

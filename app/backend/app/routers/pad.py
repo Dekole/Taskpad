@@ -1,29 +1,15 @@
-import os
-import secrets
-
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.auth.session import pad_user_id
 from app.db.database import get_db
-from app.db.models import User
 from app.services import pad_service
 
-
-def require_service_token(x_service_token: str = Header(...)):
-    expected = os.getenv("TASKPAD_SERVICE_TOKEN", "")
-    if not expected or not secrets.compare_digest(x_service_token, expected):
-        raise HTTPException(status_code=401, detail="Invalid service token")
-
-
-router = APIRouter(dependencies=[Depends(require_service_token)])
-
-
-def _get_user(user_id: str, db: Session):
-    user = db.get(User, user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="Not authenticated. Please log in.")
-    return user
+# Callers: the browser (login session cookie) or the MCP server
+# (X-Service-Token + ?user_id=). See pad_user_id and req 0.2.
+router = APIRouter()
 
 
 class CreatePadRequest(BaseModel):
@@ -38,6 +24,8 @@ class UpdatePadRequest(BaseModel):
     name: str | None = None
     content: str | None = None
     metadata_json: dict | None = None
+    # Optional version check (req 6.7): the last_modified the client loaded.
+    expected_last_modified: str | None = None
 
 
 class UpdateSummaryRequest(BaseModel):
@@ -52,8 +40,8 @@ class MoveRequest(BaseModel):
 # /{pad_id} route below, or FastAPI will match "tree"/"search" as a pad_id.
 
 @router.get("/tree")
-def get_tree(user_id: str, root_id: str, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def get_tree(root_id: str, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     tree = pad_service.get_pad_tree(db, user_id, root_id)
     if not tree:
         raise HTTPException(status_code=404, detail="Pad entry not found")
@@ -61,21 +49,21 @@ def get_tree(user_id: str, root_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/search")
-def search(user_id: str, q: str, parent_id: str | None = None, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def search(q: str, parent_id: str | None = None, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     return pad_service.search_pad(db, user_id, q, parent_id)
 
 
 @router.get("")
-def list_pad(user_id: str, type: str | None = None, parent_id: str | None = None,
-             root_only: bool = False, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def list_pad(type: str | None = None, parent_id: str | None = None,
+             root_only: bool = False, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     return pad_service.list_pad(db, user_id, type, parent_id, root_only)
 
 
 @router.post("")
-def create_pad(user_id: str, body: CreatePadRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def create_pad(body: CreatePadRequest, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     try:
         pad = pad_service.create_pad(db, user_id, body.parent_id, body.type, body.name,
                                       body.content, body.metadata_json)
@@ -87,8 +75,8 @@ def create_pad(user_id: str, body: CreatePadRequest, db: Session = Depends(get_d
 
 
 @router.get("/{pad_id}")
-def get_pad(pad_id: str, user_id: str, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def get_pad(pad_id: str, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     pad = pad_service.get_pad_with_children(db, user_id, pad_id)
     if not pad:
         raise HTTPException(status_code=404, detail="Pad entry not found")
@@ -96,18 +84,24 @@ def get_pad(pad_id: str, user_id: str, db: Session = Depends(get_db)):
 
 
 @router.patch("/{pad_id}")
-def update_pad(pad_id: str, user_id: str, body: UpdatePadRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def update_pad(pad_id: str, body: UpdatePadRequest, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     updates = body.model_dump(exclude_none=True)
-    pad = pad_service.update_pad(db, user_id, pad_id, updates)
+    expected = updates.pop("expected_last_modified", None)
+    try:
+        pad = pad_service.update_pad(db, user_id, pad_id, updates, expected)
+    except pad_service.VersionConflict as conflict:
+        return JSONResponse(status_code=409, content={
+            "detail": "Note changed elsewhere", "current": conflict.current,
+        })
     if not pad:
         raise HTTPException(status_code=404, detail="Pad entry not found")
     return pad
 
 
 @router.patch("/{pad_id}/summary")
-def update_summary(pad_id: str, user_id: str, body: UpdateSummaryRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def update_summary(pad_id: str, body: UpdateSummaryRequest, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     pad = pad_service.update_pad_summary(db, user_id, pad_id, body.summary)
     if not pad:
         raise HTTPException(status_code=404, detail="Pad entry not found")
@@ -115,12 +109,33 @@ def update_summary(pad_id: str, user_id: str, body: UpdateSummaryRequest, db: Se
 
 
 @router.post("/{pad_id}/move")
-def move_pad(pad_id: str, user_id: str, body: MoveRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def move_pad(pad_id: str, body: MoveRequest, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
     try:
         pad = pad_service.move_pad(db, user_id, pad_id, body.parent_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not pad:
         raise HTTPException(status_code=404, detail="Pad entry or new parent not found")
+    return pad
+
+
+@router.delete("/{pad_id}")
+def delete_pad(pad_id: str, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
+    try:
+        pad = pad_service.delete_pad(db, user_id, pad_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not pad:
+        raise HTTPException(status_code=404, detail="Pad entry not found")
+    return pad
+
+
+@router.post("/{pad_id}/restore")
+def restore_pad(pad_id: str, db: Session = Depends(get_db),
+        user_id: str = Depends(pad_user_id)):
+    pad = pad_service.restore_pad(db, user_id, pad_id)
+    if not pad:
+        raise HTTPException(status_code=404, detail="No deleted entry with that id")
     return pad

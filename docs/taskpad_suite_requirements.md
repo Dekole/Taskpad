@@ -73,7 +73,7 @@ new ones. That project will always appear in `list_projects` — expected, not a
 
 | ID | Requirement | Checked by |
 |----|---|---|
-| R13 | `/api/pad/*` is **not** reachable from the public internet (Execution 1 Block 5 hardening) | `curl https://taskpad.duckdns.org/api/pad` → no route / 404 |
+| R13 | `/api/pad/*` refuses anyone without a login session or the service token. (Was: not routed publicly, Execution 1 Block 5; opened for the Taskpad page, Requirements_Taskpad 0.2.) | `curl https://taskpad.duckdns.org/api/pad` and `…/api/pad?user_id=ID` → 401 |
 | R14 | Postgres has **no published host port** (`docker ps` shows bare `5432/tcp`) | **manual, on VPS** |
 
 **R11 is the most important unmet requirement in this document.** Both backup paths
