@@ -112,7 +112,8 @@ reachable only from inside the Docker network. Every request now needs either th
 browser's signed `taskpad_session` cookie or the MCP's `X-Service-Token`; anonymous calls
 get 401 (checked by R13 in `mcp/scripts/test-taskpad.ts`).
 
-MCP exposes nine tools: `list_projects`, `create_project`, `save_note`, `get_note`,
+MCP exposes nine tools: `list_projects`, `create_project`, `create_note` (was `save_note`
+until 2026-12), `get_note`,
 `update_note`, `delete_note`, `list_notes`, `search_notes`, `get_project_all_notes`.
 
 ## 4. Data

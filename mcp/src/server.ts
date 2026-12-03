@@ -45,8 +45,8 @@ export function createServer(): McpServer {
   );
 
   server.tool(
-    "save_note",
-    'Save a note under a project. If project is omitted, the note is saved to the "default" project. Every note must have a short title.',
+    "create_note",
+    'Create a new note under a project. If project is omitted, the note goes to the "default" project. Every note must have a short title; if it is taken, the new note is named "Title (2)". To change an existing note, use update_note.',
     {
       project: z.string().optional().describe('Project name, defaults to "default"'),
       title: z.string().describe("Short title for the note"),
@@ -56,7 +56,7 @@ export function createServer(): McpServer {
       try {
         const summary = await storage.saveNote({ project, title, content });
         return textResult(
-          `Saved "${summary.title}" to project "${summary.project}" (${summary.filename}).`
+          `Created "${summary.title}" in project "${summary.project}" (${summary.filename}).`
         );
       } catch (err) {
         return errorResult(err);
@@ -104,7 +104,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "update_note",
-    'Edit an existing note in place: replace its content and/or rename it. Use this instead of save_note to change a note (save_note always creates a new one). The title must match exactly (case and punctuation ignored). Project defaults to "default".',
+    'Edit an existing note in place: replace its content and/or rename it. Use this to change a note; create_note always makes a new one. The title must match exactly (case and punctuation ignored). Project defaults to "default".',
     {
       project: z.string().optional().describe('Project name, defaults to "default"'),
       title: z.string().describe("Current title of the note"),

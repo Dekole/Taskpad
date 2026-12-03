@@ -78,7 +78,7 @@ async function main() {
   }
 
   try {
-    await callTool("save_note", {
+    await callTool("create_note", {
       project: TEST_PROJECT,
       title: TEST_NOTE_TITLE,
       content: marker,
@@ -88,7 +88,7 @@ async function main() {
       title: TEST_NOTE_TITLE,
     });
     fetched.includes(marker)
-      ? record("R2", "PASS", "save_note -> get_note round-trip matched")
+      ? record("R2", "PASS", "create_note -> get_note round-trip matched")
       : record("R2", "FAIL", `get_note did not contain marker; got: ${fetched.slice(0, 200)}`);
   } catch (err) {
     record("R2", "FAIL", String(err));

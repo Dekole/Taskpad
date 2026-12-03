@@ -45,7 +45,7 @@ new ones. That project will always appear in `list_projects` — expected, not a
 | ID | Requirement | Checked by |
 |----|---|---|
 | R1 | `list_projects` returns at least one project, no error | live tool call |
-| R2 | `save_note` + `get_note` round-trip: content written is exactly what's read back | live tool call, `_taskpad_test` project |
+| R2 | `create_note` (was `save_note`) + `get_note` round-trip: content written is exactly what's read back | live tool call, `_taskpad_test` project |
 | R3 | `list_notes` works both project-scoped and across all projects | live tool call |
 | R4 | `search_notes` finds a note by a substring unique to that run | live tool call |
 | R5 | `get_project_all_notes` includes the just-written note as its own `#`-headed section | live tool call |
