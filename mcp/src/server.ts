@@ -83,7 +83,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "list_notes",
-    "List notes with their titles. If project is omitted, lists notes across all projects.",
+    "List notes with their titles, newest first, with each note's last edit time (UTC). If project is omitted, lists notes across all projects.",
     {
       project: z.string().optional().describe("Project name; omit to list across all projects"),
     },
@@ -92,8 +92,46 @@ export function createServer(): McpServer {
         const notes = await storage.listNotes({ project });
         if (!notes.length) return textResult("No notes found.");
         return textResult(
-          notes.map((n) => `[${n.project}] ${n.title} (${n.filename})`).join("\n")
+          notes
+            .map((n) => `[${n.project}] ${n.title} (${n.filename})${n.lastModified ? ` · edited ${n.lastModified}` : ""}`)
+            .join("\n")
         );
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "update_note",
+    'Edit an existing note in place: replace its content and/or rename it. Use this instead of save_note to change a note (save_note always creates a new one). The title must match exactly (case and punctuation ignored). Project defaults to "default".',
+    {
+      project: z.string().optional().describe('Project name, defaults to "default"'),
+      title: z.string().describe("Current title of the note"),
+      content: z.string().optional().describe("New body; replaces the whole note"),
+      new_title: z.string().optional().describe("New title, if renaming"),
+    },
+    async ({ project, title, content, new_title }) => {
+      try {
+        const summary = await storage.updateNote({ project, title, content, newTitle: new_title });
+        return textResult(`Updated "${summary.title}" in project "${summary.project}" (${summary.filename}).`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "delete_note",
+    'Delete a note. The title must match exactly (case and punctuation ignored). It can be restored from the Taskpad page right after. Project defaults to "default".',
+    {
+      project: z.string().optional().describe('Project name, defaults to "default"'),
+      title: z.string().describe("Title of the note to delete"),
+    },
+    async ({ project, title }) => {
+      try {
+        const summary = await storage.deleteNote({ project, title });
+        return textResult(`Deleted "${summary.title}" from project "${summary.project}".`);
       } catch (err) {
         return errorResult(err);
       }

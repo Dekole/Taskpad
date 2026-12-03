@@ -101,16 +101,19 @@ Routed by Caddy, in order. Anything not listed falls through to the frontend.
 | `/api/auth/*` | `backend:8080` | Google OAuth login |
 | `/api/tasks`, `/api/tasks/*` | `backend:8080` | task CRUD |
 | `/api/import/csv*` | `backend:8080` | CSV import |
+| `/api/pad`, `/api/pad/*` | `backend:8080` | notes; login session (Taskpad page) or service token (MCP) |
 | `/api/health` | `backend:8080` | |
 | `/.well-known/oauth-authorization-server` | `taskpad-mcp:3000` | MCP OAuth discovery |
 | `/mcp`, `/mcp/*` | `taskpad-mcp:3000` | Streamable HTTP + OAuth endpoints |
 | `*` | `frontend:80` | SPA |
 
-**`/api/pad` is deliberately not routed.** The note API is reachable only from inside the
-Docker network — which is how MCP reaches it, and why it never needs to be public.
+**`/api/pad` is routed publicly since the Taskpad page (2026-12).** Before that it was
+reachable only from inside the Docker network. Every request now needs either the
+browser's signed `taskpad_session` cookie or the MCP's `X-Service-Token`; anonymous calls
+get 401 (checked by R13 in `mcp/scripts/test-taskpad.ts`).
 
-MCP exposes seven tools: `list_projects`, `create_project`, `save_note`, `get_note`,
-`list_notes`, `search_notes`, `get_project_all_notes`.
+MCP exposes nine tools: `list_projects`, `create_project`, `save_note`, `get_note`,
+`update_note`, `delete_note`, `list_notes`, `search_notes`, `get_project_all_notes`.
 
 ## 4. Data
 
@@ -179,6 +182,7 @@ carry the current password again.
 | `GOOGLE_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` | `.env` (VPS) | shared by app and MCP |
 | `MCP_AUTH_TOKEN`, `MCP_JWT_SECRET` | `.env` (VPS) | static bearer + session signing |
 | `TASKPAD_SERVICE_TOKEN` | `.env` (VPS) | MCP → `/api/pad` auth; present in both halves |
+| `SESSION_SECRET` | `.env` (VPS) | signs the web app's login cookie; changing it logs everyone out |
 | `WEBHOOK_SECRET` | systemd unit env | also a GitHub Actions secret |
 | `client_secret.json` | `secrets/`, mounted `:ro` | gitignored |
 | Google OAuth tokens | `data/tokens/` | gitignored |
@@ -189,11 +193,11 @@ carry the current password again.
 Carried forward from `taskpad_suite_steps.md`; none are introduced by the merge.
 
 - **No restore has ever been tested** — backups exist for both paths, recovery is unverified.
-- Frontend tree UI for `pad` — never built; the note hierarchy is MCP-only today.
+- Frontend for `pad` — built as the Taskpad page (root folders + notes); nested folders are not shown.
 - Background summarizer job (§7) — never built.
-- `create_folder`, `move_pad`, `delete_note` tools — named in the spec, absent.
-- Backend auth takes `user_id` as a parameter rather than verifying a session token per
-  request. Acceptable for a single-user app; it is the reason `/api/pad` must stay internal.
+- `create_folder`, `move_pad` tools — named in the spec, absent (`delete_note` added 2026-12).
+- ~~Backend auth takes `user_id` as a parameter~~ — fixed 2026-12: the web API takes the
+  user from a signed session cookie and ignores `?user_id=`.
 - **Google OAuth scope is broader than needed** (carried over from `readme.txt`, 2026-04-12):
   the consent screen asks for more than the app uses. Ideally it would request permission to
   edit a single sheet, so granting it feels less alarming. Never investigated.

@@ -20,6 +20,7 @@ export interface NoteSummary {
   project: string;
   title: string;
   filename: string; // no filesystem name anymore - holds "(id: ...)" instead
+  lastModified?: string;
 }
 
 export interface Note extends NoteSummary {
@@ -37,6 +38,7 @@ interface PadEntry {
   name: string;
   content: string;
   metadata_json: Record<string, unknown>;
+  last_modified?: string;
 }
 
 async function apiFetch(pathAndQuery: string, init?: RequestInit): Promise<any> {
@@ -154,8 +156,13 @@ export async function listNotes(params: { project?: string }): Promise<NoteSumma
   for (const folder of folders) {
     if (!folder) continue;
     const notes = await listNotesIn(folder.id);
-    for (const n of notes.sort((a, b) => a.name.localeCompare(b.name))) {
-      results.push({ project: folder.name, title: n.name, filename: `(id: ${n.id})` });
+    // Newest first, matching the Taskpad page (Requirements_Taskpad 8.3 / 6.6).
+    const newestFirst = notes.sort((a, b) =>
+      (b.last_modified ?? "").localeCompare(a.last_modified ?? "") || a.name.localeCompare(b.name));
+    for (const n of newestFirst) {
+      results.push({
+        project: folder.name, title: n.name, filename: `(id: ${n.id})`, lastModified: n.last_modified,
+      });
     }
   }
   return results;
@@ -216,4 +223,69 @@ export async function searchNotes(params: { query: string; project?: string }): 
     }
   }
   return results;
+}
+
+// Exact (normalized) title match only. Unlike getNote's prefix fallback, a
+// near-miss must never edit or delete a different note.
+async function findNoteExact(project: string, title: string): Promise<{ folder: PadEntry; note: PadEntry; siblings: PadEntry[] }> {
+  const folder = await findRootFolder(project);
+  if (!folder) throw new Error(`Project "${project}" does not exist.`);
+  const notes = await listNotesIn(folder.id);
+  const target = normalizeForMatch(title);
+  const note = notes.find((n) => normalizeForMatch(n.name) === target);
+  if (!note) throw new Error(`No note titled "${title}" in project "${project}".`);
+  return { folder, note, siblings: notes.filter((n) => n.id !== note.id) };
+}
+
+function withTitleLine(title: string, body: string): string {
+  const trimmed = body.trim();
+  return trimmed.startsWith("#") ? `${trimmed}\n` : `# ${title}\n\n${trimmed}\n`;
+}
+
+// Edit a note in place (Requirements_Taskpad 8.1): new content and/or a new title.
+export async function updateNote(params: {
+  project?: string;
+  title: string;
+  content?: string;
+  newTitle?: string;
+}): Promise<NoteSummary> {
+  const project = normalizeProject(params.project);
+  const { note, siblings } = await findNoteExact(project, params.title);
+  const body: Record<string, string> = {};
+
+  let name = note.name;
+  if (params.newTitle !== undefined) {
+    const wanted = params.newTitle.trim();
+    if (!wanted) throw new Error("New title must not be empty.");
+    name = resolveUniqueName(siblings.map((s) => s.name), wanted);
+    body.name = name;
+  }
+  if (params.content !== undefined) {
+    body.content = withTitleLine(name, params.content);
+  } else if (name !== note.name) {
+    // Keep the note's own "# Title" line in step with a rename.
+    const oldLine = `# ${note.name}`;
+    const current = note.content ?? "";
+    if (current === oldLine || current.startsWith(`${oldLine}\n`)) {
+      body.content = `# ${name}${current.slice(oldLine.length)}`;
+    }
+  }
+  if (!Object.keys(body).length) throw new Error("Nothing to change: give content and/or new_title.");
+
+  const updated: PadEntry = await apiFetch(
+    `/pad/${encodeURIComponent(note.id)}?user_id=${encodeURIComponent(USER_ID as string)}`,
+    { method: "PATCH", body: JSON.stringify(body) }
+  );
+  return { project, title: updated.name, filename: `(id: ${updated.id})`, lastModified: updated.last_modified };
+}
+
+// Delete a note (Requirements_Taskpad 8.2). Soft delete: restorable from the Taskpad page's Undo.
+export async function deleteNote(params: { project?: string; title: string }): Promise<NoteSummary> {
+  const project = normalizeProject(params.project);
+  const { note } = await findNoteExact(project, params.title);
+  await apiFetch(
+    `/pad/${encodeURIComponent(note.id)}?user_id=${encodeURIComponent(USER_ID as string)}`,
+    { method: "DELETE" }
+  );
+  return { project, title: note.name, filename: `(id: ${note.id})` };
 }
