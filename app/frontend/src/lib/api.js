@@ -32,3 +32,21 @@ export const api = {
     }),
   deleteTask: (taskId) => request(`/api/tasks/${taskId}`, { method: "DELETE" }),
 };
+
+// Notes ("pad") API for the Taskpad page (Requirements_Taskpad 6.1).
+export const padApi = {
+  listFolders: () => request("/api/pad?root_only=true&type=folder"),
+  listNotes: (folderId) =>
+    request(`/api/pad?parent_id=${encodeURIComponent(folderId)}&type=note`),
+  getNote: (id) => request(`/api/pad/${id}`),
+  createNote: (folderId, name, content) =>
+    request("/api/pad", {
+      method: "POST",
+      body: JSON.stringify({ type: "note", name, content, parent_id: folderId }),
+    }),
+  // expected_last_modified -> 409 with { current } if the note changed elsewhere (6.7).
+  updateNote: (id, body) =>
+    request(`/api/pad/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteNote: (id) => request(`/api/pad/${id}`, { method: "DELETE" }),
+  restoreNote: (id) => request(`/api/pad/${id}/restore`, { method: "POST" }),
+};

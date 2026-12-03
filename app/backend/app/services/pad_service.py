@@ -1,10 +1,10 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from app.db.models import Pad
 
-DATETIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
+DATETIME_FMT = "%Y-%m-%dT%H:%M:%S.{ms:03d}Z"  # e.g. 2026-12-02T18:04:05.123Z
 MAX_DEPTH = 5
 
 
@@ -20,8 +20,22 @@ def _live(query):
     return query.filter(Pad.deleted_at.is_(None))
 
 
-def _now_str() -> str:
-    return datetime.now(timezone.utc).strftime(DATETIME_FMT)
+def _now_str(previous: str | None = None) -> str:
+    """UTC timestamp in milliseconds; strictly later than `previous` when given.
+
+    last_modified doubles as the note's version for the save check (req 6.7),
+    so two saves must never get the same value, even within one millisecond.
+    """
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime(DATETIME_FMT).format(ms=now.microsecond // 1000)
+    if previous and stamp <= previous:
+        try:
+            prev = datetime.strptime(previous, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        except ValueError:  # older second-resolution value
+            prev = datetime.strptime(previous, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        nxt = prev + timedelta(milliseconds=1)
+        stamp = nxt.strftime(DATETIME_FMT).format(ms=nxt.microsecond // 1000)
+    return stamp
 
 
 def _serialize(pad: Pad) -> dict:
@@ -128,7 +142,7 @@ def update_pad(db: Session, user_id: str, pad_id: str, updates: dict,
         pad.content = updates["content"]
     if "metadata_json" in updates:
         pad.metadata_json = updates["metadata_json"]
-    pad.last_modified = _now_str()
+    pad.last_modified = _now_str(pad.last_modified)
     db.commit()
     db.refresh(pad)
     return _serialize(pad)

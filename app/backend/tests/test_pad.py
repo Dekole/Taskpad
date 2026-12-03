@@ -81,3 +81,20 @@ def test_init_db_adds_deleted_at_to_an_existing_pad_table(tmp_path, monkeypatch)
     assert "deleted_at" in {c["name"] for c in inspect(old).get_columns("pad")}
     with old.connect() as conn:
         assert conn.execute(text("SELECT deleted_at FROM pad WHERE id='p'")).scalar() is None
+
+
+def test_back_to_back_saves_get_distinct_versions(browser, folder):
+    note = _note(browser, folder)
+    stamps = [note["last_modified"]]
+    for i in range(5):  # same millisecond is likely; versions must still differ
+        stamps.append(browser.patch(f"/api/pad/{note['id']}", json={"content": str(i)}).json()["last_modified"])
+    assert len(set(stamps)) == len(stamps)
+    assert stamps == sorted(stamps)
+    stale = browser.patch(f"/api/pad/{note['id']}", json={"content": "x", "expected_last_modified": stamps[-2]})
+    assert stale.status_code == 409
+
+
+def test_stamp_after_old_second_resolution_value():
+    from app.services.pad_service import _now_str
+    assert _now_str("2999-01-01T00:00:00Z") == "2999-01-01T00:00:00.001Z"
+    assert _now_str("2999-01-01T00:00:00.999Z") == "2999-01-01T00:00:01.000Z"

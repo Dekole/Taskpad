@@ -1,0 +1,487 @@
+// The Taskpad view: folders + notes on the left, the note editor on the right.
+// Requirement numbers refer to projects/taskpad/Requirements_Taskpad.md (v2.2).
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { padApi } from "../../lib/api";
+import {
+  defaultFolder, entryDateLabel, isDatedFolder, joinTitleLine, resolveUniqueName,
+  sortNotes, splitTitleLine, todayIso, visibleFolders,
+} from "../../lib/notes";
+import { FolderPane } from "./FolderPane";
+import { MarkdownEditor } from "./MarkdownEditor";
+
+const AUTOSAVE_MS = 1200; // 6.2
+const TOAST_MS = 6000; // 3.2
+const LAST_OPEN_KEY = "taskpad_last_open"; // 6.5
+
+const timeLabel = (d = new Date()) =>
+  d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+
+function draftFrom(note, folderId) {
+  const { body, hadTitleLine } = splitTitleLine(note.name, note.content);
+  return { id: note.id, folderId, name: note.name, body, hadTitleLine, base: note.last_modified };
+}
+
+function SaveStatus({ status }) {
+  const [dot, text] = {
+    idle: ["#16a34a", "Saved"],
+    saved: ["#16a34a", `Saved · ${status.at}`],
+    refreshed: ["#16a34a", `Refreshed · ${status.at}`],
+    dirty: ["#d97706", "Unsaved changes…"],
+    saving: ["#2563eb", "Saving…"],
+    error: ["#dc2626", status.message || "Save failed"],
+    conflict: ["#dc2626", "Changed elsewhere"],
+  }[status.kind];
+  return (
+    <div role="status" aria-live="polite"
+      className={`flex items-center gap-1.5 whitespace-nowrap text-[13.5px] ${
+        status.kind === "error" || status.kind === "conflict" ? "text-[#b42318]" : "text-[#6b717a]"}`}>
+      <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: dot }} />
+      {text}
+    </div>
+  );
+}
+
+export function TaskpadView({ onUnauthorized }) {
+  const [folders, setFolders] = useState([]);
+  const [notesByFolder, setNotesByFolder] = useState({});
+  const [openFolderId, setOpenFolderId] = useState(null);
+  const [expanded, setExpanded] = useState(() => new Set());
+  const [draft, setDraft] = useState(null);
+  const [editorKey, setEditorKey] = useState(0);
+  const [status, setStatus] = useState({ kind: "idle" });
+  const [conflict, setConflict] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [paneOpen, setPaneOpen] = useState(false); // mobile drawer (2.8)
+
+  // Refs mirror state for the async save logic, so it never reads stale values.
+  const draftRef = useRef(null);
+  const notesRef = useRef({});
+  const dirtyRef = useRef(false);
+  const conflictRef = useRef(null);
+  const savingRef = useRef(null);
+  const timerRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const editorRef = useRef(null);
+  const titleRef = useRef(null);
+  const focusAfterOpen = useRef(null);
+
+  const setDraftBoth = (d) => { draftRef.current = d; setDraft(d); };
+  const setNotesBoth = (updater) => {
+    setNotesByFolder((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      notesRef.current = next;
+      return next;
+    });
+  };
+  const setConflictBoth = (c) => { conflictRef.current = c; setConflict(c); };
+
+  const handleError = useCallback((e) => {
+    if (e?.status === 401) onUnauthorized?.();
+    return e;
+  }, [onUnauthorized]);
+
+  const replaceNote = (folderId, note) => {
+    setNotesBoth((prev) => ({
+      ...prev,
+      [folderId]: sortNotes((prev[folderId] || []).map((n) => (n.id === note.id ? note : n))),
+    }));
+  };
+
+  // ---- Saving (6.2-6.4, 6.7, 4.3, 4.4) ----
+
+  const save = useCallback(async ({ force = false } = {}) => {
+    clearTimeout(timerRef.current);
+    while (savingRef.current) await savingRef.current; // one save at a time
+    const d = draftRef.current;
+    if (!d || (!dirtyRef.current && !force)) return true;
+    if (conflictRef.current && !force) return false;
+
+    const siblings = (notesRef.current[d.folderId] || []).filter((n) => n.id !== d.id);
+    const wanted = d.name.trim() || "Untitled";
+    const name = resolveUniqueName(siblings.map((n) => n.name), wanted);
+    const content = joinTitleLine(name, d.body, d.hadTitleLine);
+
+    dirtyRef.current = false;
+    setStatus({ kind: "saving" });
+    const run = (async () => {
+      try {
+        const updated = await padApi.updateNote(d.id, {
+          name, content, expected_last_modified: d.base,
+        });
+        replaceNote(d.folderId, updated);
+        const cur = draftRef.current;
+        if (cur && cur.id === d.id) {
+          const renamed = name !== d.name && cur.name === d.name;
+          setDraftBoth({ ...cur, base: updated.last_modified, ...(renamed ? { name } : {}) });
+        }
+        setStatus(dirtyRef.current ? { kind: "dirty" } : { kind: "saved", at: timeLabel() });
+        return true;
+      } catch (e) {
+        handleError(e);
+        dirtyRef.current = true;
+        if (e.status === 409) {
+          setConflictBoth(e.body?.current || null);
+          setStatus({ kind: "conflict" });
+        } else {
+          setStatus({ kind: "error", message: `Save failed: ${e.message}` });
+        }
+        return false;
+      } finally {
+        savingRef.current = null;
+      }
+    })();
+    savingRef.current = run;
+    return run;
+  }, [handleError]);
+
+  const markDirty = (patch) => {
+    const d = draftRef.current;
+    if (!d) return;
+    setDraftBoth({ ...d, ...patch });
+    dirtyRef.current = true;
+    if (!conflictRef.current) setStatus({ kind: "dirty" });
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => save(), AUTOSAVE_MS);
+  };
+
+  // ---- Opening notes ----
+
+  const showNote = (note, folderId, { focus } = {}) => {
+    clearTimeout(timerRef.current);
+    dirtyRef.current = false;
+    setConflictBoth(null);
+    setDraftBoth(note ? draftFrom(note, folderId) : null);
+    setEditorKey((k) => k + 1);
+    setStatus({ kind: "idle" });
+    setOpenFolderId(folderId);
+    focusAfterOpen.current = focus || null;
+    localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ folderId, noteId: note?.id || null }));
+  };
+
+  // Flush the current note first (6.2); stay put if that save fails.
+  const openNote = async (note, folderId, opts) => {
+    if (draftRef.current && draftRef.current.id === note?.id) { setPaneOpen(false); return; }
+    if (!(await save())) return;
+    showNote(note, folderId, opts);
+    setPaneOpen(false);
+  };
+
+  useEffect(() => {
+    if (!focusAfterOpen.current || !draft) return;
+    const where = focusAfterOpen.current;
+    focusAfterOpen.current = null;
+    if (where === "body") editorRef.current?.focusEnd();
+  }, [editorKey, draft]);
+
+  // ---- Initial load (6.5) ----
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const all = visibleFolders(await padApi.listFolders());
+        const lists = await Promise.all(all.map((f) => padApi.listNotes(f.id)));
+        if (cancelled) return;
+        const byFolder = Object.fromEntries(all.map((f, i) => [f.id, sortNotes(lists[i])]));
+        setFolders(all);
+        setNotesBoth(byFolder);
+
+        let last = null;
+        try { last = JSON.parse(localStorage.getItem(LAST_OPEN_KEY) || "null"); } catch { /* ignore */ }
+        let folder = all.find((f) => f.id === last?.folderId) || defaultFolder(all);
+        if (!folder) { setLoading(false); return; }
+        const notes = byFolder[folder.id] || [];
+        const note = notes.find((n) => n.id === last?.noteId) || notes[0] || null;
+        setExpanded(new Set([folder.id]));
+        showNote(note, folder.id);
+      } catch (e) {
+        handleError(e);
+        if (!cancelled) setLoadError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Save before the tab closes or the page is hidden (best effort).
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") save(); };
+    const onUnload = (e) => {
+      if (dirtyRef.current) { save(); e.preventDefault(); e.returnValue = ""; }
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("beforeunload", onUnload);
+      clearTimeout(timerRef.current);
+      clearTimeout(toastTimerRef.current);
+    };
+  }, [save]);
+
+  // ---- Folder actions (2.4, 3.1) ----
+
+  const onFolderClick = async (folder) => {
+    if (folder.id === openFolderId) {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        next.has(folder.id) ? next.delete(folder.id) : next.add(folder.id);
+        return next;
+      });
+      return;
+    }
+    if (!(await save())) return;
+    setExpanded((prev) => new Set(prev).add(folder.id));
+    const latest = (notesRef.current[folder.id] || [])[0] || null;
+    showNote(latest, folder.id);
+    if (latest) setPaneOpen(false);
+  };
+
+  const onCreate = async (folder) => {
+    if (!(await save())) return;
+    const notes = notesRef.current[folder.id] || [];
+    const base = isDatedFolder(notes) ? todayIso() : "Untitled";
+    const name = resolveUniqueName(notes.map((n) => n.name), base);
+    try {
+      const created = await padApi.createNote(folder.id, name, `# ${name}\n`);
+      setNotesBoth((prev) => ({ ...prev, [folder.id]: sortNotes([...(prev[folder.id] || []), created]) }));
+      setExpanded((prev) => new Set(prev).add(folder.id));
+      showNote(created, folder.id, { focus: "body" });
+      setPaneOpen(false);
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't create note: ${e.message}` });
+    }
+  };
+
+  // ---- Delete + Undo (3.2, 3.3) ----
+
+  const onDeleteNote = async (note) => {
+    const folderId = Object.keys(notesRef.current).find((fid) =>
+      notesRef.current[fid].some((n) => n.id === note.id));
+    const wasCurrent = draftRef.current?.id === note.id;
+    if (wasCurrent && !(await save())) return; // so Undo brings back the latest text
+    const list = notesRef.current[folderId] || [];
+    const index = list.findIndex((n) => n.id === note.id);
+    try {
+      await padApi.deleteNote(note.id);
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't delete: ${e.message}` });
+      return;
+    }
+    const remaining = list.filter((n) => n.id !== note.id);
+    setNotesBoth((prev) => ({ ...prev, [folderId]: remaining }));
+    if (wasCurrent) showNote(remaining[index] || remaining[index - 1] || null, folderId);
+
+    clearTimeout(toastTimerRef.current);
+    setToast({ note: list[index], folderId, wasCurrent });
+    toastTimerRef.current = setTimeout(() => setToast(null), TOAST_MS);
+  };
+
+  const onUndo = async () => {
+    const t = toast;
+    if (!t) return;
+    clearTimeout(toastTimerRef.current);
+    setToast(null);
+    try {
+      const restored = await padApi.restoreNote(t.note.id);
+      setNotesBoth((prev) => ({ ...prev, [t.folderId]: sortNotes([...(prev[t.folderId] || []), restored]) }));
+      if (t.wasCurrent && (await save())) showNote(restored, t.folderId);
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't undo: ${e.message}` });
+    }
+  };
+
+  // ---- Toolbar (4.1, 6.3) ----
+
+  const folderNotes = draft ? notesByFolder[draft.folderId] || [] : [];
+  // Arrows and "N of M" run oldest -> newest: ‹ is the previous (older) entry.
+  const chronological = useMemo(() => [...folderNotes].reverse(), [folderNotes]);
+  const position = draft ? chronological.findIndex((n) => n.id === draft.id) : -1;
+  const folderName = folders.find((f) => f.id === (draft?.folderId || openFolderId))?.name || "";
+
+  const onRefresh = async () => {
+    const d = draftRef.current;
+    if (!d) return;
+    clearTimeout(timerRef.current);
+    while (savingRef.current) await savingRef.current; // one save at a time
+    try {
+      const fresh = await padApi.getNote(d.id);
+      replaceNote(d.folderId, fresh);
+      dirtyRef.current = false;
+      setConflictBoth(null);
+      setDraftBoth(draftFrom(fresh, d.folderId));
+      setEditorKey((k) => k + 1);
+      setStatus({ kind: "refreshed", at: timeLabel() });
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Refresh failed: ${e.message}` });
+    }
+  };
+
+  const onKeepMine = async () => {
+    const current = conflictRef.current;
+    const d = draftRef.current;
+    if (!d) return;
+    setDraftBoth({ ...d, base: current?.last_modified ?? d.base });
+    setConflictBoth(null);
+    dirtyRef.current = true;
+    await save({ force: true });
+  };
+
+  const onReloadTheirs = () => {
+    const current = conflictRef.current;
+    const d = draftRef.current;
+    if (!current || !d) return onRefresh();
+    replaceNote(d.folderId, current);
+    dirtyRef.current = false;
+    setConflictBoth(null);
+    setDraftBoth(draftFrom(current, d.folderId));
+    setEditorKey((k) => k + 1);
+    setStatus({ kind: "refreshed", at: timeLabel() });
+  };
+
+  // ---- Render (visual design: Claude Design canvas "Taskpad") ----
+
+  const ring = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2563eb]";
+  const outlineBtn = `rounded-md border border-[#d6d9de] bg-white px-[13px] py-1.5 text-[14.5px] text-[#1f2328] hover:bg-[#f6f7f9] disabled:opacity-50 disabled:cursor-not-allowed ${ring}`;
+  const arrowBtn = `h-8 w-8 rounded-md border border-[#e6e8eb] bg-white p-0 text-[18px] leading-none text-[#1f2328] disabled:text-[#c4c8ce] disabled:cursor-default ${ring}`;
+  const card = "rounded-[10px] border border-[#e6e8eb] bg-white";
+
+  const page = (children) => (
+    <main className="mx-auto max-w-[1180px] px-4 pt-5 pb-[60px] max-[760px]:px-3 max-[760px]:pt-3.5 max-[760px]:pb-10">
+      {children}
+    </main>
+  );
+  if (loading) return page(<p className="text-sm text-[#6b717a]">Loading notes…</p>);
+  if (loadError) return page(<p className="text-sm text-[#b42318]">Couldn&apos;t load notes: {loadError}</p>);
+
+  const crumb = draft && position >= 0
+    ? `${folderName} · ${position + 1} of ${chronological.length}`
+    : folderName ? `${folderName} · empty` : "";
+
+  return page(
+    <>
+      <div className="flex items-start gap-5 max-[760px]:flex-col max-[760px]:gap-3">
+        {/* Sidebar card. On phones it opens inline above the note via "☰ Notes" (2.8). */}
+        <nav
+          id="taskpad-folders"
+          aria-label="Folders and notes"
+          className={`${card} flex-none w-[260px] sticky top-3 max-h-[calc(100vh-24px)] overflow-y-auto px-2 py-2.5
+            max-[760px]:static max-[760px]:w-auto max-[760px]:self-stretch max-[760px]:max-h-[60vh]
+            ${paneOpen ? "" : "max-[760px]:hidden"}`}
+        >
+          <FolderPane
+            folders={folders}
+            notesByFolder={notesByFolder}
+            openFolderId={openFolderId}
+            expanded={expanded}
+            currentId={draft?.id}
+            onFolderClick={onFolderClick}
+            onCreate={onCreate}
+            onOpenNote={(note) => {
+              const fid = Object.keys(notesRef.current).find((k) => notesRef.current[k].some((n) => n.id === note.id));
+              openNote(note, fid);
+            }}
+            onDeleteNote={onDeleteNote}
+          />
+        </nav>
+
+        <section aria-label="Note" className="flex-1 min-w-0 self-stretch">
+          <div className={`${card} px-[26px] pt-4 pb-5 max-[760px]:p-3.5`}>
+            {/* Toolbar (4.1) */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-[#f0f1f3] pb-3">
+              <button type="button" onClick={() => setPaneOpen((o) => !o)}
+                aria-expanded={paneOpen} aria-controls="taskpad-folders"
+                className={`hidden max-[760px]:inline-flex items-center gap-1.5 rounded-md border border-[#d6d9de] bg-white px-3 py-1.5 text-[14px] text-[#1f2328] ${ring}`}>
+                ☰ Notes
+              </button>
+              <div className="flex items-center gap-1.5">
+                <button type="button" className={arrowBtn} aria-label="Previous entry"
+                  disabled={position <= 0}
+                  onClick={() => openNote(chronological[position - 1], draft.folderId)}>‹</button>
+                <button type="button" className={arrowBtn} aria-label="Next entry"
+                  disabled={position < 0 || position >= chronological.length - 1}
+                  onClick={() => openNote(chronological[position + 1], draft.folderId)}>›</button>
+                <span className="whitespace-nowrap text-[13.5px] text-[#6b717a]">{crumb}</span>
+              </div>
+              <div className="flex-1" />
+              <SaveStatus status={status} />
+              <div className="flex gap-2">
+                <button type="button" className={outlineBtn} onClick={onRefresh} disabled={!draft}>↻ Refresh</button>
+                <button type="button" onClick={() => save({ force: true })} disabled={!draft}
+                  className={`rounded-md border-0 bg-[#2563eb] px-[15px] py-1.5 text-[14.5px] font-medium text-white hover:bg-[#1d4ed8] disabled:opacity-50 disabled:cursor-not-allowed ${ring}`}>
+                  Save
+                </button>
+              </div>
+            </div>
+
+            {conflict && (
+              <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-[#f4c7c3] bg-[#fdecec] px-3 py-2 text-[14px] text-[#8a1c14]">
+                This note changed elsewhere.
+                <button type="button" className={outlineBtn} onClick={onReloadTheirs}>Reload</button>
+                <button type="button" className={outlineBtn} onClick={onKeepMine}>Keep mine</button>
+              </div>
+            )}
+
+            {draft ? (
+              <>
+                {/* Title + date (4.2) */}
+                <div className="pt-4 pb-2.5">
+                  <label htmlFor="tp-title" className="sr-only">Note title</label>
+                  <input
+                    id="tp-title"
+                    ref={titleRef}
+                    value={draft.name}
+                    onChange={(e) => markDirty({ name: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); editorRef.current?.focusStart(); }
+                      if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); save({ force: true }); }
+                    }}
+                    placeholder="Untitled"
+                    className="w-full border-0 bg-transparent p-0 text-[28px] font-bold tracking-[-0.3px] text-[#1f2328] placeholder:text-[#8b919a] outline-none rounded focus-visible:ring-2 focus-visible:ring-[#bfd3fb] max-[760px]:text-[21px]"
+                  />
+                  <div className="mt-1 text-[13.5px] text-[#6b717a]">📅 {entryDateLabel(draft.name)}</div>
+                </div>
+                <MarkdownEditor
+                  ref={editorRef}
+                  docKey={`${draft.id}:${editorKey}`}
+                  value={draft.body}
+                  onChange={(body) => markDirty({ body })}
+                  onSave={() => save({ force: true })}
+                  onExitTop={() => titleRef.current?.focus()}
+                />
+                <div className="border-t border-[#f0f1f3] pt-2 text-[12.5px] text-[#6b717a]">
+                  Formats as you type, like Obsidian: the line you&apos;re on shows Markdown, the rest renders. Autosaves · Ctrl/⌘+S saves now.
+                </div>
+              </>
+            ) : (
+              <div className="px-2.5 py-[60px] text-center text-[15px] text-[#6b717a]">
+                {openFolderId
+                  ? <>This folder is empty. Use <strong className="text-[#2563eb]">+</strong> next to the folder to add a note.</>
+                  : "No folders yet. Ask Claude to create a project with the Taskpad MCP."}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {toast && (
+        <div role="status"
+          className="fixed bottom-5 left-1/2 z-20 flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-3.5 rounded-lg bg-[#1f2328] py-2.5 pl-4 pr-3 text-[14.5px] text-white shadow-[0_6px_20px_rgba(0,0,0,0.18)]">
+          <span className="truncate">Deleted &ldquo;{toast.note.name || "Untitled"}&rdquo;</span>
+          <button type="button" onClick={onUndo}
+            className="rounded-md border border-[#6b717a] bg-transparent px-3 py-1 text-[14px] font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+            Undo
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

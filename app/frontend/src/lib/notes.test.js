@@ -1,0 +1,73 @@
+// Run: node --test src/lib/notes.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  datePrefix, defaultFolder, entryDateLabel, groupByMonth, isDatedFolder, joinTitleLine,
+  resolveUniqueName, sortNotes, splitTitleLine, todayIso, visibleFolders,
+} from "./notes.js";
+
+const n = (name, last_modified = "2026-01-01T00:00:00Z") => ({ id: name, name, last_modified });
+
+test("de-dup matches the MCP rule", () => {
+  assert.equal(resolveUniqueName([], "Untitled"), "Untitled");
+  assert.equal(resolveUniqueName(["untitled"], "Untitled"), "Untitled (2)");
+  assert.equal(resolveUniqueName(["Untitled", "Untitled (2)"], "Untitled"), "Untitled (3)");
+  assert.equal(resolveUniqueName(["2026-12-02"], "2026-12-02"), "2026-12-02 (2)");
+});
+
+test("date prefixes from real journal titles", () => {
+  assert.equal(datePrefix("2026-08-04"), "2026-08-04");
+  assert.equal(datePrefix("2026-08-04 Career Positioning"), "2026-08-04");
+  assert.equal(datePrefix("2026-08-05 - Day 3 at First Resonance"), "2026-08-05");
+  assert.equal(datePrefix("Groceries"), null);
+  assert.equal(datePrefix("2026-02-31"), null);
+  assert.equal(entryDateLabel("2026-11-25 x"), "Wednesday, Nov 25, 2026");
+  assert.equal(entryDateLabel("Untitled"), "Date not available");
+  assert.equal(todayIso(new Date(2026, 0, 5)), "2026-01-05");
+});
+
+test("dated folders sort by title date, then last edit", () => {
+  const notes = [
+    n("2026-08-04", "2026-08-04T10:00:00Z"),
+    n("2026-11-19", "2026-11-19T10:00:00Z"),
+    n("2026-08-04 Career Positioning", "2026-08-05T10:00:00Z"),
+  ];
+  assert.equal(isDatedFolder(notes), true);
+  assert.deepEqual(sortNotes(notes).map((x) => x.name),
+    ["2026-11-19", "2026-08-04 Career Positioning", "2026-08-04"]);
+});
+
+test("other folders sort by last edit", () => {
+  const notes = [n("a", "2026-01-01T00:00:00Z"), n("b", "2026-03-01T00:00:00Z")];
+  assert.equal(isDatedFolder(notes), false);
+  assert.deepEqual(sortNotes(notes).map((x) => x.name), ["b", "a"]);
+});
+
+test("month groups", () => {
+  const groups = groupByMonth(sortNotes([n("2026-11-19"), n("2026-11-05"), n("2026-10-29")]));
+  assert.deepEqual(groups.map((g) => [g.label, g.notes.length]),
+    [["NOVEMBER 2026", 2], ["OCTOBER 2026", 1]]);
+});
+
+test("folders: hide _ folders, A-Z, journal is the default", () => {
+  const folders = visibleFolders([
+    { name: "skills" }, { name: "_taskpad_test" }, { name: "ProjectJournal" }, { name: "journal" },
+  ]);
+  assert.deepEqual(folders.map((f) => f.name), ["journal", "ProjectJournal", "skills"]);
+  assert.equal(defaultFolder(folders).name, "journal");
+});
+
+test("title line is hidden and written back", () => {
+  const mcp = "# Groceries\n\n- milk\n- eggs\n";
+  const { body, hadTitleLine } = splitTitleLine("Groceries", mcp);
+  assert.equal(hadTitleLine, true);
+  assert.equal(body, "- milk\n- eggs\n");
+  assert.equal(joinTitleLine("Groceries", body, true), mcp);
+  assert.equal(joinTitleLine("Shopping", body, true), "# Shopping\n\n- milk\n- eggs\n");
+
+  const other = splitTitleLine("Groceries", "## Not the title\ntext");
+  assert.equal(other.hadTitleLine, false);
+  assert.equal(joinTitleLine("Groceries", other.body, false), "## Not the title\ntext");
+
+  assert.deepEqual(splitTitleLine("2026-12-02", "# 2026-12-02\n"), { body: "", hadTitleLine: true });
+});
