@@ -54,6 +54,7 @@ export function TaskpadView({ onUnauthorized }) {
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [paneOpen, setPaneOpen] = useState(false); // mobile drawer (2.8)
+  const [creatingFolder, setCreatingFolder] = useState(false); // 2.10
 
   // Refs mirror state for the async save logic, so it never reads stale values.
   const draftRef = useRef(null);
@@ -258,6 +259,30 @@ export function TaskpadView({ onUnauthorized }) {
     }
   };
 
+  // ---- New folder (2.10) ----
+
+  const startFolder = () => { setCreatingFolder(true); setPaneOpen(true); };
+
+  const onCreateFolder = async (raw) => {
+    // "_" folders are hidden (2.2), so strip a leading underscore.
+    const wanted = raw.trim().replace(/^_+/, "").trim();
+    if (!wanted) return false;
+    if (!(await save())) return false;
+    const name = resolveUniqueName(folders.map((f) => f.name), wanted);
+    try {
+      const created = await padApi.createFolder(name);
+      setFolders((prev) => visibleFolders([...prev, created]));
+      setNotesBoth((prev) => ({ ...prev, [created.id]: [] }));
+      setExpanded((prev) => new Set(prev).add(created.id));
+      showNote(null, created.id);
+      return true;
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't create folder: ${e.message}` });
+      return false;
+    }
+  };
+
   // ---- Delete + Undo (3.2, 3.3) ----
 
   const onDeleteNote = async (note) => {
@@ -383,6 +408,10 @@ export function TaskpadView({ onUnauthorized }) {
             openFolderId={openFolderId}
             expanded={expanded}
             currentId={draft?.id}
+            creatingFolder={creatingFolder}
+            onStartFolder={startFolder}
+            onCreateFolder={onCreateFolder}
+            onCancelFolder={() => setCreatingFolder(false)}
             onFolderClick={onFolderClick}
             onCreate={onCreate}
             onOpenNote={(note) => {
@@ -463,9 +492,17 @@ export function TaskpadView({ onUnauthorized }) {
               </>
             ) : (
               <div className="px-2.5 py-[60px] text-center text-[15px] text-[#6b717a]">
-                {openFolderId
-                  ? <>This folder is empty. Use <strong className="text-[#2563eb]">+</strong> next to the folder to add a note.</>
-                  : "No folders yet. Ask Claude to create a project with the Taskpad MCP."}
+                {openFolderId ? (
+                  <>This folder is empty. Use <strong className="text-[#2563eb]">+</strong> next to the folder to add a note.</>
+                ) : (
+                  <>
+                    <p>No folders yet. Create one to start writing.</p>
+                    <button type="button" onClick={startFolder}
+                      className={`mt-4 rounded-md bg-[#2563eb] px-4 py-2 text-[14.5px] font-medium text-white hover:bg-[#1d4ed8] ${ring}`}>
+                      + New folder
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>

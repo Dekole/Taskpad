@@ -3,6 +3,7 @@
 #
 #   scripts/dev-local.sh          then open http://localhost:3000 and sign in with Google
 #   scripts/dev-seed.py           (in a second terminal) adds sample notes for whoever signed in
+#   scripts/dev-mcp.sh            (optional) local MCP server so Claude Code can use these notes
 #
 # Backend: http://localhost:8080 on a throwaway SQLite file (.dev/dev.db), never the VPS data.
 # Frontend: http://localhost:3000 (Vite, reloads on save). Ctrl+C stops both.

@@ -39,6 +39,11 @@ export const padApi = {
   listNotes: (folderId) =>
     request(`/api/pad?parent_id=${encodeURIComponent(folderId)}&type=note`),
   getNote: (id) => request(`/api/pad/${id}`),
+  createFolder: (name) =>
+    request("/api/pad", {
+      method: "POST",
+      body: JSON.stringify({ type: "folder", name, parent_id: null }),
+    }),
   createNote: (folderId, name, content) =>
     request("/api/pad", {
       method: "POST",

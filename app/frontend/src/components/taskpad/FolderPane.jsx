@@ -1,5 +1,6 @@
 // Left pane: folders and notes (Requirements_Taskpad section 2).
 // Visual design: Claude Design canvas "Taskpad" (P8YBrAQNSS83SuiJou4HWA), sidebar card.
+import { useState } from "react";
 import { groupByMonth, isDatedFolder } from "../../lib/notes";
 
 const focusRing = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2563eb]";
@@ -44,14 +45,58 @@ function NoteRow({ note, current, onOpen, onDelete }) {
   );
 }
 
+function NewFolderInput({ onSubmit, onCancel }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!name.trim()) return onCancel();
+    setBusy(true);
+    const ok = await onSubmit(name);
+    setBusy(false);
+    if (ok) onCancel();
+  };
+  return (
+    <div className="mb-1 flex items-center gap-1 px-1">
+      <span aria-hidden="true" className="pl-1">📁</span>
+      <label htmlFor="tp-new-folder" className="sr-only">New folder name</label>
+      <input
+        id="tp-new-folder"
+        autoFocus
+        value={name}
+        disabled={busy}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); submit(); }
+          if (e.key === "Escape") { e.preventDefault(); onCancel(); }
+        }}
+        onBlur={() => { if (!name.trim()) onCancel(); }}
+        placeholder="Folder name, then Enter"
+        className="min-w-0 flex-1 rounded-md border border-[#2563eb] px-2 py-1 text-[14px] text-[#1f2328] outline-none placeholder:text-[#8b919a]"
+      />
+    </div>
+  );
+}
+
 export function FolderPane({
-  folders, notesByFolder, openFolderId, expanded, currentId,
-  onFolderClick, onCreate, onOpenNote, onDeleteNote,
+  folders, notesByFolder, openFolderId, expanded, currentId, creatingFolder,
+  onFolderClick, onCreate, onOpenNote, onDeleteNote, onStartFolder, onCreateFolder, onCancelFolder,
 }) {
   return (
     <>
-      <div className="px-2 pt-1 pb-2 text-[12px] font-semibold tracking-[0.7px] text-[#6b717a]">FOLDERS</div>
-      {folders.length === 0 && <p className="px-2 text-sm text-[#6b717a]">No folders yet.</p>}
+      <div className="flex items-center justify-between px-2 pt-1 pb-2">
+        <span className="text-[12px] font-semibold tracking-[0.7px] text-[#6b717a]">FOLDERS</span>
+        <button
+          type="button"
+          onClick={onStartFolder}
+          className={`rounded-md px-1.5 py-0.5 text-[12.5px] font-medium text-[#2563eb] hover:bg-[#e8eefc] ${focusRing}`}
+        >
+          + New folder
+        </button>
+      </div>
+      {creatingFolder && <NewFolderInput onSubmit={onCreateFolder} onCancel={onCancelFolder} />}
+      {folders.length === 0 && !creatingFolder && (
+        <p className="px-2 text-sm text-[#6b717a]">No folders yet.</p>
+      )}
       <ul>
         {folders.map((folder) => {
           const notes = notesByFolder[folder.id] || [];
