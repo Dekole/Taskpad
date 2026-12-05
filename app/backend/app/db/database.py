@@ -24,6 +24,9 @@ def get_db():
 # creates missing tables, never missing columns, so add them here (idempotent).
 ADDED_COLUMNS = [
     ("pad", "deleted_at", "VARCHAR"),
+    ("tasks", "notes", "TEXT DEFAULT ''"),
+    ("tasks", "added_by", "VARCHAR"),
+    ("tasks", "linked_note_ids", "JSONB" if engine.dialect.name == "postgresql" else "JSON"),
 ]
 
 

@@ -2,11 +2,12 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.auth.session import current_user_id
+from app.auth.session import pad_user_id as current_user_id
 from app.db.database import get_db
 from app.services import task_service
 
-# The user always comes from the login session cookie, never from ?user_id= (req 0.2).
+# Callers: the browser (login session cookie) or the MCP (X-Service-Token + ?user_id=),
+# same rule as /api/pad (req 0.2, v2.4 G2). ?user_id= alone is never trusted.
 router = APIRouter()
 
 
@@ -14,6 +15,9 @@ class CreateTaskRequest(BaseModel):
     title: str
     category: str = "gray"
     due_date: str = ""
+    notes: str = ""
+    added_by: str | None = None
+    linked_note_ids: list[str] = []
 
 
 class UpdateTaskRequest(BaseModel):
@@ -22,6 +26,8 @@ class UpdateTaskRequest(BaseModel):
     due_date: str | None = None
     status: str | None = None
     never_stale: bool | None = None
+    notes: str | None = None
+    linked_note_ids: list[str] | None = None
 
 
 class ReorderRequest(BaseModel):
@@ -36,7 +42,13 @@ def get_tasks(db: Session = Depends(get_db), user_id: str = Depends(current_user
 
 @router.post("")
 def create_task(body: CreateTaskRequest, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
-    return task_service.create_task(db, user_id, body.title, body.category, body.due_date)
+    return task_service.create_task(db, user_id, body.title, body.category, body.due_date,
+                                    body.notes, body.added_by, body.linked_note_ids)
+
+
+@router.get("/linked/{note_id}")
+def linked_tasks(note_id: str, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
+    return task_service.tasks_linking(db, user_id, note_id)
 
 
 @router.patch("/{task_id}")

@@ -20,6 +20,25 @@ def _live(query):
     return query.filter(Pad.deleted_at.is_(None))
 
 
+def _check_name(type: str, name: str) -> None:
+    """Folder names can't contain "/": MCP addresses folders by path (v2.4 A8)."""
+    if type == "folder" and "/" in name:
+        raise ValueError('Folder names can\'t contain "/"')
+
+
+def _descendants(db: Session, user_id: str, pad_id: str, deleted_at: str | None = None) -> list[Pad]:
+    """Everything below pad_id: live rows, or rows deleted with exactly `deleted_at`."""
+    out: list[Pad] = []
+    frontier = [pad_id]
+    while frontier:
+        q = db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id.in_(frontier))
+        q = _live(q) if deleted_at is None else q.filter(Pad.deleted_at == deleted_at)
+        kids = q.all()
+        out.extend(kids)
+        frontier = [k.id for k in kids]
+    return out
+
+
 def _now_str(previous: str | None = None) -> str:
     """UTC timestamp in milliseconds; strictly later than `previous` when given.
 
@@ -56,11 +75,14 @@ def _serialize(pad: Pad) -> dict:
 
 def create_pad(db: Session, user_id: str, parent_id: str | None, type: str, name: str,
                 content: str = "", metadata_json: dict | None = None) -> dict | None:
+    _check_name(type, name)
     depth = 1
     if parent_id is not None:
         parent = _live(db.query(Pad).filter(Pad.id == parent_id, Pad.user_id == user_id)).first()
         if not parent:
             return None
+        if parent.type != "folder":
+            raise ValueError("Only folders can contain other entries")
         depth = parent.depth + 1
         if depth > MAX_DEPTH:
             raise ValueError(f"Depth {depth} exceeds max of {MAX_DEPTH}")
@@ -118,6 +140,13 @@ def get_pad_tree(db: Session, user_id: str, root_id: str) -> dict | None:
     return build(root)
 
 
+def outline(db: Session, user_id: str) -> list[dict]:
+    """Every live folder and note, without content: the whole tree in one call (v2.4 A3)."""
+    rows = _live(db.query(Pad).filter(Pad.user_id == user_id)).all()
+    return [{"id": p.id, "parent_id": p.parent_id, "type": p.type, "name": p.name,
+             "depth": p.depth, "last_modified": p.last_modified or ""} for p in rows]
+
+
 def search_pad(db: Session, user_id: str, q: str, parent_id: str | None = None) -> list[dict]:
     query = _live(db.query(Pad).filter(Pad.user_id == user_id))
     if parent_id is not None:
@@ -137,6 +166,7 @@ def update_pad(db: Session, user_id: str, pad_id: str, updates: dict,
     if expected_last_modified is not None and expected_last_modified != (pad.last_modified or ""):
         raise VersionConflict(_serialize(pad))
     if "name" in updates:
+        _check_name(pad.type, updates["name"])
         pad.name = updates["name"]
     if "content" in updates:
         pad.content = updates["content"]
@@ -160,48 +190,94 @@ def update_pad_summary(db: Session, user_id: str, pad_id: str, summary: str) -> 
 
 
 def move_pad(db: Session, user_id: str, pad_id: str, new_parent_id: str | None) -> dict | None:
-    # Note: does not cascade depth updates to descendants. Not exercised this round
-    # (no client calls /move yet) - revisit if move_pad becomes a real MCP tool.
+    """Move an entry; everything inside it moves too and gets its depth fixed (v2.4 A2)."""
     pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
+    inside = _descendants(db, user_id, pad.id)
     depth = 1
     if new_parent_id is not None:
         parent = _live(db.query(Pad).filter(Pad.id == new_parent_id, Pad.user_id == user_id)).first()
         if not parent:
             return None
+        if parent.type != "folder":
+            raise ValueError("Only folders can contain other entries")
+        if parent.id == pad.id or parent.id in {d.id for d in inside}:
+            raise ValueError("Can't move a folder into itself")
         depth = parent.depth + 1
-        if depth > MAX_DEPTH:
-            raise ValueError(f"Depth {depth} exceeds max of {MAX_DEPTH}")
+    if pad.type == "note" and new_parent_id is None:
+        raise ValueError("A note must be inside a folder")
+    delta = depth - pad.depth
+    deepest = max([pad.depth] + [d.depth for d in inside]) + delta
+    if deepest > MAX_DEPTH:
+        raise ValueError(f"Move would put entries at level {deepest}; the limit is {MAX_DEPTH}")
     pad.parent_id = new_parent_id
     pad.depth = depth
-    pad.last_modified = _now_str()
+    for d in inside:
+        d.depth += delta
+    pad.last_modified = _now_str(pad.last_modified)
     db.commit()
     db.refresh(pad)
     return _serialize(pad)
 
 
 def delete_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
-    """Soft-delete a note so Undo can restore it (req 3.2). Folders can't be deleted."""
+    """Soft delete (req 3.2). A folder takes everything inside with it, all with the
+    same deleted_at, so restore brings back exactly that set (v2.4 B1)."""
     pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
-    if pad.type != "note":
-        raise ValueError("Only notes can be deleted")
-    pad.deleted_at = _now_str()
+    stamp = _now_str()
+    inside = _descendants(db, user_id, pad.id) if pad.type == "folder" else []
+    pad.deleted_at = stamp
+    for d in inside:
+        d.deleted_at = stamp
     db.commit()
     db.refresh(pad)
-    return _serialize(pad)
+    result = _serialize(pad)
+    result["deleted_count"] = 1 + len(inside)
+    return result
 
 
 def restore_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
-    """Undo a delete: same id, content and last_modified, so it returns to its place."""
+    """Undo a delete: same ids, content and last_modified. A folder brings back what was
+    deleted with it; items deleted earlier on their own stay deleted (v2.4 B2)."""
     pad = db.query(Pad).filter(
         Pad.id == pad_id, Pad.user_id == user_id, Pad.deleted_at.is_not(None)
     ).first()
     if not pad:
         return None
+    if pad.parent_id is not None:
+        parent = db.query(Pad).filter(Pad.id == pad.parent_id).first()
+        if parent is not None and parent.deleted_at is not None:
+            raise ValueError("Its folder is deleted too; restore the folder first")
+    inside = _descendants(db, user_id, pad.id, deleted_at=pad.deleted_at)
     pad.deleted_at = None
+    for d in inside:
+        d.deleted_at = None
     db.commit()
     db.refresh(pad)
-    return _serialize(pad)
+    result = _serialize(pad)
+    result["restored_count"] = 1 + len(inside)
+    return result
+
+
+def list_trash(db: Session, user_id: str, days: int = 30) -> list[dict]:
+    """Deleted entries from the last `days` days, one row per delete action (v2.4 B4)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(DATETIME_FMT).format(ms=0)
+    rows = db.query(Pad).filter(Pad.user_id == user_id, Pad.deleted_at.is_not(None),
+                                Pad.deleted_at >= cutoff).all()
+    by_id = {r.id: r for r in rows}
+    out = []
+    for r in rows:
+        parent = by_id.get(r.parent_id)
+        if parent is not None and parent.deleted_at == r.deleted_at:
+            continue  # deleted as part of its folder; listed under the folder
+        count = sum(1 for x in rows if x.deleted_at == r.deleted_at)
+        parent_name = None
+        if r.parent_id:
+            p = db.query(Pad).filter(Pad.id == r.parent_id).first()
+            parent_name = p.name if p else None
+        out.append({"id": r.id, "type": r.type, "name": r.name, "parent_id": r.parent_id,
+                    "parent_name": parent_name, "deleted_at": r.deleted_at, "count": count})
+    return sorted(out, key=lambda x: x["deleted_at"], reverse=True)

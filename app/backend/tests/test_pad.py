@@ -45,8 +45,10 @@ def test_soft_delete_hides_everywhere_and_restore_brings_back(browser, anon, fol
     assert browser.post(f"/api/pad/{note['id']}/restore").status_code == 404  # not deleted now
 
 
-def test_folders_cannot_be_deleted(browser, folder):
-    assert browser.delete(f"/api/pad/{folder['id']}").status_code == 400
+def test_empty_folder_can_be_deleted_and_restored(browser, folder):
+    # v2.4 B1: folders delete too (was refused in v2.3); full cascade tests in test_v24.py
+    assert browser.delete(f"/api/pad/{folder['id']}").json()["deleted_count"] == 1
+    assert browser.post(f"/api/pad/{folder['id']}/restore").status_code == 200
 
 
 def test_version_check(browser, folder):
