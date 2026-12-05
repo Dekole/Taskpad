@@ -1,3 +1,4 @@
+import os
 import time
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,9 +11,14 @@ load_dotenv()
 
 app = FastAPI(title="Task App API", version="1.0.0")
 
+# Login is a cookie now, so only the app's own page may make credentialed calls.
+# In production the page and API share one origin; this matters for local dev.
+_origins = [os.getenv("FRONTEND_URL", "http://localhost:3000")]
+_origins += [o.strip() for o in os.getenv("CORS_EXTRA_ORIGINS", "").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

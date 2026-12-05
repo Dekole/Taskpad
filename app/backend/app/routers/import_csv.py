@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends
 from sqlalchemy.orm import Session
 
+from app.auth.session import current_user_id
 from app.db.database import get_db
 from app.db.models import User, Task
 
@@ -22,10 +23,8 @@ def _now_str():
 
 
 @router.post("")
-async def import_csv(user_id: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    user = db.get(User, user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="Not authenticated. Please log in.")
+async def import_csv(file: UploadFile = File(...), db: Session = Depends(get_db),
+                     user_id: str = Depends(current_user_id)):
 
     if not file.filename.endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a .csv file.")

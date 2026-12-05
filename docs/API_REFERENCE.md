@@ -2,7 +2,7 @@
 
 **Base URL:** `https://taskpad.duckdns.org`  
 **Format:** All request/response bodies are JSON.  
-**Auth:** All `/api/tasks` and `/api/import/csv` endpoints require `?user_id=` as a query parameter.
+**Auth:** `/api/tasks`, `/api/import/csv` and `/api/pad` take the user from the `taskpad_session` cookie set at the end of Google login (HttpOnly, signed, 30 days). `?user_id=` is ignored. `/api/pad` also accepts the MCP's `X-Service-Token` header plus `?user_id=`. No valid session → `401`.
 
 ---
 
@@ -28,18 +28,23 @@ Initiates Google OAuth flow. Redirects the browser to Google's consent screen.
 ---
 
 ### GET /api/auth/callback
-OAuth callback endpoint. Called by Google after user grants consent. Exchanges the authorization code for tokens, upserts the user record, and redirects to the frontend with identity in query params.
+OAuth callback endpoint. Called by Google after user grants consent. Checks `state` against the cookie set by `/login`, exchanges the code, upserts the user, sets the `taskpad_session` cookie and redirects to the frontend.
 
-**Query params:** `code` (required), `state` (optional)
+**Query params:** `code` (required), `state` (required)
 
-**Response:** `302 Redirect` → `{FRONTEND_URL}?user_id=...&email=...&name=...`
+**Response:** `302 Redirect` → `{FRONTEND_URL}` (no identity in the URL)
 
-**Error:** `400` if the OAuth token exchange fails.
+**Error:** `400` if `state` is missing or doesn't match, or the OAuth token exchange fails.
 
 ---
 
-### GET /api/auth/logout
-Clears server-side session (stateless in current implementation).
+### GET /api/auth/me
+The logged-in user: `{ "user_id", "email", "name" }`. `401` without a valid session.
+
+---
+
+### POST /api/auth/logout
+Clears the `taskpad_session` cookie.
 
 **Response**
 ```json
@@ -50,14 +55,13 @@ Clears server-side session (stateless in current implementation).
 
 ## Tasks
 
-All task endpoints require `?user_id={user_id}` in the query string.
+All task endpoints require the session cookie (see **Auth** above).
 
 ---
 
 ### GET /api/tasks
 Returns all tasks for the authenticated user, grouped by status. Auto-expires stale tasks as a side effect before responding.
 
-**Query params:** `user_id` (required)
 
 **Response**
 ```json
@@ -98,14 +102,13 @@ Each array is sorted by `order` ascending.
 | `never_stale` | boolean | If true, task never auto-expires |
 | `days_stale` | integer | Computed: days since `last_modified` |
 
-**Errors:** `401` if user_id not found.
+**Errors:** `401` without a valid session.
 
 ---
 
 ### POST /api/tasks
 Creates a new task in `active` status.
 
-**Query params:** `user_id` (required)
 
 **Request body:**
 ```json
@@ -124,14 +127,13 @@ Creates a new task in `active` status.
 
 **Response:** Task object (201 implied, returns 200)
 
-**Errors:** `401` if user_id not found.
+**Errors:** `401` without a valid session.
 
 ---
 
 ### PATCH /api/tasks/{task_id}
 Updates one or more fields on an existing task. Only fields included in the body are updated. `last_modified` is always updated on any change.
 
-**Query params:** `user_id` (required)
 
 **Path params:** `task_id` (UUID)
 
@@ -155,7 +157,6 @@ Updates one or more fields on an existing task. Only fields included in the body
 ### POST /api/tasks/{task_id}/reset-stale
 Resets the stale counter by touching `last_modified` without changing any task content.
 
-**Query params:** `user_id` (required)
 
 **Path params:** `task_id` (UUID)
 
@@ -168,7 +169,6 @@ Resets the stale counter by touching `last_modified` without changing any task c
 ### POST /api/tasks/reorder
 Persists a new ordering for all tasks within a given status bucket.
 
-**Query params:** `user_id` (required)
 
 **Request body:**
 ```json
@@ -190,7 +190,6 @@ Persists a new ordering for all tasks within a given status bucket.
 ### DELETE /api/tasks/{task_id}
 Permanently deletes a task.
 
-**Query params:** `user_id` (required)
 
 **Path params:** `task_id` (UUID)
 
@@ -208,7 +207,6 @@ Permanently deletes a task.
 ### POST /api/import/csv
 Bulk-imports tasks from an uploaded CSV file. Existing tasks are not affected — all rows are inserted as new tasks.
 
-**Query params:** `user_id` (required)
 
 **Request:** `multipart/form-data` with field `file` (`.csv` file)
 

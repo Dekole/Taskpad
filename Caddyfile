@@ -17,6 +17,12 @@ taskpad.duckdns.org {
         reverse_proxy backend:8080
     }
 
+    # Notes API: the Taskpad page (session cookie) and the MCP (service token).
+    @pad path /api/pad /api/pad/*
+    handle @pad {
+        reverse_proxy backend:8080
+    }
+
     handle /api/health {
         reverse_proxy backend:8080
     }

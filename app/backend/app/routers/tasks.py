@@ -2,18 +2,12 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.auth.session import current_user_id
 from app.db.database import get_db
-from app.db.models import User
 from app.services import task_service
 
+# The user always comes from the login session cookie, never from ?user_id= (req 0.2).
 router = APIRouter()
-
-
-def _get_user(user_id: str, db: Session):
-    user = db.get(User, user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="Not authenticated. Please log in.")
-    return user
 
 
 class CreateTaskRequest(BaseModel):
@@ -36,20 +30,17 @@ class ReorderRequest(BaseModel):
 
 
 @router.get("")
-def get_tasks(user_id: str, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def get_tasks(db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     return task_service.get_all_tasks(db, user_id)
 
 
 @router.post("")
-def create_task(user_id: str, body: CreateTaskRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def create_task(body: CreateTaskRequest, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     return task_service.create_task(db, user_id, body.title, body.category, body.due_date)
 
 
 @router.patch("/{task_id}")
-def update_task(task_id: str, user_id: str, body: UpdateTaskRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def update_task(task_id: str, body: UpdateTaskRequest, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     updates = body.model_dump(exclude_none=True)
     task = task_service.update_task(db, user_id, task_id, updates)
     if not task:
@@ -58,8 +49,7 @@ def update_task(task_id: str, user_id: str, body: UpdateTaskRequest, db: Session
 
 
 @router.post("/{task_id}/reset-stale")
-def reset_stale(task_id: str, user_id: str, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def reset_stale(task_id: str, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     task = task_service.reset_stale(db, user_id, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -67,15 +57,13 @@ def reset_stale(task_id: str, user_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/reorder")
-def reorder(user_id: str, body: ReorderRequest, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def reorder(body: ReorderRequest, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     task_service.reorder_tasks(db, user_id, body.status, body.ordered_ids)
     return {"status": "ok"}
 
 
 @router.delete("/{task_id}")
-def delete_task(task_id: str, user_id: str, db: Session = Depends(get_db)):
-    _get_user(user_id, db)
+def delete_task(task_id: str, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     deleted = task_service.delete_task(db, user_id, task_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Task not found")

@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://taskapp:dekoletaskapp@db:5432/taskapp")
@@ -20,6 +20,19 @@ def get_db():
         db.close()
 
 
+# Columns added after a table already existed in production. create_all() only
+# creates missing tables, never missing columns, so add them here (idempotent).
+ADDED_COLUMNS = [
+    ("pad", "deleted_at", "VARCHAR"),
+]
+
+
 def init_db():
     from app.db import models  # noqa: ensure models are registered
     Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table, column, sql_type in ADDED_COLUMNS:
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            if column not in existing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))

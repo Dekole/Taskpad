@@ -1,71 +1,81 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { UserAvatar } from "./components/UserAvatar";
 import { AddTaskBar } from "./components/AddTaskBar";
 import { TaskSection } from "./components/TaskSection";
 import { CsvImportModal } from "./components/CsvImportModal";
 import { LandingPage } from "./components/LandingPage";
+// Loaded on demand: the editor is ~500 kB, and the Tasks view doesn't need it.
+const TaskpadView = lazy(() =>
+  import("./components/taskpad/TaskpadView").then((m) => ({ default: m.TaskpadView })));
 import { useTasks } from "./hooks/useTasks";
-import { API_BASE } from "./lib/utils";
-
-function parseUserFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const userId = params.get("user_id");
-  const email = params.get("email");
-  const name = params.get("name");
-  return userId ? { userId, email, name } : null;
-}
-
-function loadStoredUser() {
-  try {
-    const raw = localStorage.getItem("task_app_user");
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
+import { api } from "./lib/api";
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [activeTab, setActiveTab] = useState("done");
   const [showImport, setShowImport] = useState(false);
+  // Top-level view (req 1.1), remembered between visits.
+  const [view, setView] = useState(() => localStorage.getItem("taskpad_view") || "tasks");
+  const chooseView = (v) => { setView(v); localStorage.setItem("taskpad_view", v); };
 
+  // Who is logged in comes from the session cookie, never from the URL (req 0.2).
   useEffect(() => {
-    const fromUrl = parseUserFromUrl();
-    if (fromUrl) {
-      localStorage.setItem("task_app_user", JSON.stringify(fromUrl));
-      setUser(fromUrl);
-      window.history.replaceState({}, "", "/");
-    } else {
-      const stored = loadStoredUser();
-      if (stored) setUser(stored);
-    }
+    // Drop the old login redirect's ?user_id=&email=&name= and the old stored copy.
+    if (window.location.search) window.history.replaceState({}, "", "/");
+    localStorage.removeItem("task_app_user");
+    api.me().then(setUser).catch(() => setUser(null));
   }, []);
 
   const handleLogout = async () => {
-    if (user) {
-      await fetch(`${API_BASE}/api/auth/logout`).catch(() => {});
-      localStorage.removeItem("task_app_user");
-      setUser(null);
-    }
+    await api.logout().catch(() => {});
+    setUser(null);
   };
 
   const { tasks, loading, error, fetchTasks, createTask, updateTask, resetStale, reorder, deleteTask } =
-    useTasks(user?.userId, handleLogout);
+    useTasks(Boolean(user) && view === "tasks", handleLogout);
+  const wide = user && view === "taskpad";
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className={`min-h-screen ${wide ? "bg-[#f6f7f9]" : "bg-gray-50"}`}>
       {/* Header */}
       <header className="bg-white border-b border-gray-100 shadow-sm">
-        <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between">
-          <h1 className="text-lg font-semibold text-gray-800 tracking-tight">Tasks</h1>
+        <div className={user
+          ? "max-w-[1180px] mx-auto px-4 pt-2.5 flex items-end justify-between gap-4 max-[760px]:px-3"
+          : "max-w-3xl mx-auto px-4 py-3 flex items-center justify-between"}>
+          {user ? (
+            <nav aria-label="App sections" className="flex gap-1">
+              {[["tasks", "Tasks"], ["taskpad", "Taskpad"]].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => chooseView(key)}
+                  aria-current={view === key ? "page" : undefined}
+                  className={`border-b-[3px] bg-transparent px-[18px] pt-2.5 pb-3 text-[20px] font-semibold tracking-[-0.2px] max-[760px]:px-3 max-[760px]:py-2 max-[760px]:text-[16px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#2563eb] ${
+                    view === key ? "border-[#2563eb] text-[#1f2328]" : "border-transparent text-[#6b717a] hover:text-[#1f2328]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+          ) : (
+            <h1 className="text-lg font-semibold text-gray-800 tracking-tight">Tasks</h1>
+          )}
+          <div className={user ? "mb-2" : ""}>
           <UserAvatar
             user={user}
             onLogout={handleLogout}
             onImport={() => setShowImport(true)}
           />
+          </div>
         </div>
       </header>
 
+      {wide ? (
+        <Suspense fallback={<p className="p-6 text-sm text-gray-600">Loading notes…</p>}>
+          <TaskpadView onUnauthorized={handleLogout} />
+        </Suspense>
+      ) : (
       <main className="max-w-3xl mx-auto px-4 py-6">
         {!user ? (
           <LandingPage />
@@ -156,10 +166,10 @@ export default function App() {
           </>
         )}
       </main>
+      )}
 
       {showImport && (
         <CsvImportModal
-          userId={user?.userId}
           onClose={() => setShowImport(false)}
           onImported={() => { setShowImport(false); fetchTasks(); }}
         />

@@ -1,9 +1,13 @@
 import os
-from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from app.auth.oauth import get_flow
+from app.auth.session import (
+    check_oauth_state, clear_oauth_state, clear_session, current_user_id,
+    set_oauth_state, set_session,
+)
 from app.db.database import get_db
 from app.db.models import User
 
@@ -13,12 +17,16 @@ router = APIRouter()
 @router.get("/login")
 def login():
     flow = get_flow()
-    auth_url, _ = flow.authorization_url(prompt="select_account")
-    return RedirectResponse(auth_url)
+    auth_url, state = flow.authorization_url(prompt="select_account")
+    response = RedirectResponse(auth_url)
+    set_oauth_state(response, state)
+    return response
 
 
 @router.get("/callback")
-def callback(code: str, state: str | None = None, db: Session = Depends(get_db)):
+def callback(request: Request, code: str, state: str | None = None, db: Session = Depends(get_db)):
+    if not check_oauth_state(request, state):
+        raise HTTPException(status_code=400, detail="Login expired or invalid. Please log in again.")
     flow = get_flow()
     try:
         flow.fetch_token(code=code)
@@ -50,9 +58,20 @@ def callback(code: str, state: str | None = None, db: Session = Depends(get_db))
     db.commit()
 
     frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
-    return RedirectResponse(f"{frontend_url}?user_id={user_id}&email={email}&name={name}")
+    response = RedirectResponse(frontend_url)
+    clear_oauth_state(response)
+    set_session(response, user_id)
+    return response
 
 
-@router.get("/logout")
+@router.get("/me")
+def me(user_id: str = Depends(current_user_id), db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    return {"user_id": user.id, "email": user.email, "name": user.name}
+
+
+@router.post("/logout")
 def logout():
-    return {"status": "logged out"}
+    response = JSONResponse({"status": "logged out"})
+    clear_session(response)
+    return response

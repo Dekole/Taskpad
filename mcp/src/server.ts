@@ -45,8 +45,8 @@ export function createServer(): McpServer {
   );
 
   server.tool(
-    "save_note",
-    'Save a note under a project. If project is omitted, the note is saved to the "default" project. Every note must have a short title.',
+    "create_note",
+    'Create a new note under a project. If project is omitted, the note goes to the "default" project. Every note must have a short title; if it is taken, the new note is named "Title (2)". To change an existing note, use update_note.',
     {
       project: z.string().optional().describe('Project name, defaults to "default"'),
       title: z.string().describe("Short title for the note"),
@@ -56,7 +56,7 @@ export function createServer(): McpServer {
       try {
         const summary = await storage.saveNote({ project, title, content });
         return textResult(
-          `Saved "${summary.title}" to project "${summary.project}" (${summary.filename}).`
+          `Created "${summary.title}" in project "${summary.project}" (${summary.filename}).`
         );
       } catch (err) {
         return errorResult(err);
@@ -83,7 +83,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "list_notes",
-    "List notes with their titles. If project is omitted, lists notes across all projects.",
+    "List notes with their titles, newest first, with each note's last edit time (UTC). If project is omitted, lists notes across all projects.",
     {
       project: z.string().optional().describe("Project name; omit to list across all projects"),
     },
@@ -92,8 +92,46 @@ export function createServer(): McpServer {
         const notes = await storage.listNotes({ project });
         if (!notes.length) return textResult("No notes found.");
         return textResult(
-          notes.map((n) => `[${n.project}] ${n.title} (${n.filename})`).join("\n")
+          notes
+            .map((n) => `[${n.project}] ${n.title} (${n.filename})${n.lastModified ? ` · edited ${n.lastModified}` : ""}`)
+            .join("\n")
         );
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "update_note",
+    'Edit an existing note in place: replace its content and/or rename it. Use this to change a note; create_note always makes a new one. The title must match exactly (case and punctuation ignored). Project defaults to "default".',
+    {
+      project: z.string().optional().describe('Project name, defaults to "default"'),
+      title: z.string().describe("Current title of the note"),
+      content: z.string().optional().describe("New body; replaces the whole note"),
+      new_title: z.string().optional().describe("New title, if renaming"),
+    },
+    async ({ project, title, content, new_title }) => {
+      try {
+        const summary = await storage.updateNote({ project, title, content, newTitle: new_title });
+        return textResult(`Updated "${summary.title}" in project "${summary.project}" (${summary.filename}).`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "delete_note",
+    'Delete a note. The title must match exactly (case and punctuation ignored). It can be restored from the Taskpad page right after. Project defaults to "default".',
+    {
+      project: z.string().optional().describe('Project name, defaults to "default"'),
+      title: z.string().describe("Title of the note to delete"),
+    },
+    async ({ project, title }) => {
+      try {
+        const summary = await storage.deleteNote({ project, title });
+        return textResult(`Deleted "${summary.title}" from project "${summary.project}".`);
       } catch (err) {
         return errorResult(err);
       }
