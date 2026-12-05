@@ -2,6 +2,8 @@ import { Clock, SplitSquareVertical, Monitor } from "lucide-react";
 import { API_BASE } from "../lib/utils";
 
 const GITHUB_URL = "https://github.com/Dekole/Taskpad";
+// Set from app/frontend/package.json "version" at build time (vite.config.js).
+const APP_VERSION = __APP_VERSION__.replace(/\.0$/, "");
 const LINKEDIN_URL = "https://www.linkedin.com/in/peter-chen-5832a721/";
 
 const features = [
@@ -66,6 +68,7 @@ export function LandingPage() {
         <div className="max-w-3xl mx-auto flex items-center justify-between">
           <p className="text-xs text-gray-400">
             Peter Chen &middot; React &middot; FastAPI &middot; PostgreSQL &middot; Docker
+            &middot; <span title="Taskpad version">v{APP_VERSION}</span>
           </p>
           <div className="flex items-center gap-5 text-xs text-gray-400">
             <a
