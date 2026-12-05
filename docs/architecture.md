@@ -47,7 +47,7 @@ Taskpad/                      GitHub: Dekole/Taskpad
 ├── data/tokens/              ⛔ gitignored — Google OAuth tokens
 │
 ├── docker-compose.yml        one project `taskpad`: db, backend, frontend, mcp, caddy
-├── Caddyfile                 the live routing config (§3)
+├── caddy/Caddyfile           the live routing config (§3); auto-reloads on change
 ├── .env                      ⛔ gitignored — app + MCP vars + POSTGRES_PASSWORD
 ├── .env.example
 └── README.md

@@ -56,11 +56,14 @@ services:
 
   caddy:
     image: caddy:alpine
+    # --watch + a folder mount: git pull swaps in a new Caddyfile and Caddy reloads it.
+    # (A single-file mount kept serving the old file after every pull.)
+    command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile --watch
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile
+      - ./caddy:/etc/caddy
       - caddy_data:/data
     dns:
       - 8.8.8.8
