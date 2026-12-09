@@ -4,8 +4,8 @@
 
 import { normalizeForMatch, resolveUniqueName } from "./noteNaming.js";
 
-export const DEFAULT_PROJECT = "default";
-export const INBOX = "inbox"; // 2.4.1 Q4: where create_note goes with no project
+export const DEFAULT_FOLDER = "default";
+export const INBOX = "inbox"; // 2.4.1 Q4: where create_note goes with no folder
 export const WEB_URL = (process.env.PUBLIC_BASE_URL ?? "https://taskpad.duckdns.org").replace(/\/$/, "");
 export const TASKS_URL = `${WEB_URL}/?view=tasks`;
 
@@ -20,7 +20,7 @@ if (!API_URL || !SERVICE_TOKEN || !USER_ID) {
 }
 
 export interface NoteSummary {
-  project: string;
+  folder: string;
   title: string;
   filename: string; // no filesystem name anymore - holds "(id: ...)" instead
   lastModified?: string;
@@ -60,9 +60,9 @@ async function apiFetch(pathAndQuery: string, init?: RequestInit): Promise<any> 
   return res.json();
 }
 
-function normalizeProject(project?: string): string {
-  const trimmed = project?.trim();
-  return trimmed ? trimmed : DEFAULT_PROJECT;
+function normalizeFolder(folder?: string): string {
+  const trimmed = folder?.trim();
+  return trimmed ? trimmed : DEFAULT_FOLDER;
 }
 
 // Folders are addressed by path, e.g. "Work/First Resonance" (2.4.1 A4).
@@ -82,14 +82,14 @@ async function allFolders(): Promise<FolderRow[]> {
   return folders.filter((f) => !f.path!.split("/").some((n) => n.startsWith("_")));
 }
 
-function splitPath(project: string): string[] {
-  return project.split("/").map((p) => p.trim()).filter(Boolean);
+function splitPath(folder: string): string[] {
+  return folder.split("/").map((p) => p.trim()).filter(Boolean);
 }
 
-function resolvePath(folders: FolderRow[], project: string): FolderRow | null {
+function resolvePath(folders: FolderRow[], folder: string): FolderRow | null {
   let parent: string | null = null;
   let found: FolderRow | null = null;
-  for (const part of splitPath(project)) {
+  for (const part of splitPath(folder)) {
     found = folders.find((f) => (f.parent_id ?? null) === parent && normalizeForMatch(f.name) === normalizeForMatch(part)) ?? null;
     if (!found) return null;
     parent = found.id;
@@ -102,8 +102,8 @@ async function listRootFolders(): Promise<PadEntry[]> {
   return (await allFolders()).map((f) => ({ id: f.id, parent_id: f.parent_id, type: "folder", name: f.path!, content: "", metadata_json: {} }));
 }
 
-async function findRootFolder(project: string): Promise<PadEntry | null> {
-  const f = resolvePath(await allFolders(), project);
+async function findRootFolder(folder: string): Promise<PadEntry | null> {
+  const f = resolvePath(await allFolders(), folder);
   return f ? { id: f.id, parent_id: f.parent_id, type: "folder", name: f.path!, content: "", metadata_json: {} } : null;
 }
 
@@ -121,15 +121,15 @@ function findByTitle(notes: PadEntry[], query: string): PadEntry | undefined {
   );
 }
 
-export async function listProjects(): Promise<string[]> {
+export async function listFolders(): Promise<string[]> {
   const folders = await allFolders();
   return folders.map((f) => f.path!).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 }
 
 // Creates any missing folders along the path (2.4.1 A4). Returns the full path.
-export async function createProject(project: string): Promise<string> {
-  const parts = splitPath(normalizeProject(project));
-  if (!parts.length) throw new Error("Project name must not be empty.");
+export async function createFolder(folder: string): Promise<string> {
+  const parts = splitPath(normalizeFolder(folder));
+  if (!parts.length) throw new Error("Folder name must not be empty.");
   const folders = await allFolders();
   let parent: string | null = null;
   const done: string[] = [];
@@ -147,36 +147,36 @@ export async function createProject(project: string): Promise<string> {
   return (resolvePath(folders, parts.join("/"))?.path) ?? parts.join("/");
 }
 
-export async function moveNote(params: { project?: string; title: string; toProject: string }): Promise<NoteSummary> {
-  const project = normalizeProject(params.project);
-  const { note } = await findNoteExact(project, params.title);
-  const target = await findRootFolder(params.toProject);
-  if (!target) throw new Error(`Project "${params.toProject}" does not exist. Create it first with create_project.`);
+export async function moveNote(params: { folder?: string; title: string; toFolder: string }): Promise<NoteSummary> {
+  const folder = normalizeFolder(params.folder);
+  const { note } = await findNoteExact(folder, params.title);
+  const target = await findRootFolder(params.toFolder);
+  if (!target) throw new Error(`Folder "${params.toFolder}" does not exist. Create it first with create_folder.`);
   await apiFetch(`/pad/${encodeURIComponent(note.id)}/move?user_id=${encodeURIComponent(USER_ID as string)}`, {
     method: "POST", body: JSON.stringify({ parent_id: target.id }),
   });
-  return { project: target.name, title: note.name, filename: `(id: ${note.id})` };
+  return { folder: target.name, title: note.name, filename: `(id: ${note.id})` };
 }
 
 // to = "" moves the folder to the top level.
-export async function moveProject(project: string, to: string): Promise<string> {
-  const folder = await findRootFolder(project);
-  if (!folder) throw new Error(`Project "${project}" does not exist.`);
+export async function moveFolder(folder: string, to: string): Promise<string> {
+  const dir = await findRootFolder(folder);
+  if (!dir) throw new Error(`Folder "${folder}" does not exist.`);
   let parentId: string | null = null;
   if (to.trim()) {
     const target = await findRootFolder(to);
-    if (!target) throw new Error(`Project "${to}" does not exist.`);
+    if (!target) throw new Error(`Folder "${to}" does not exist.`);
     parentId = target.id;
   }
-  await apiFetch(`/pad/${encodeURIComponent(folder.id)}/move?user_id=${encodeURIComponent(USER_ID as string)}`, {
+  await apiFetch(`/pad/${encodeURIComponent(dir.id)}/move?user_id=${encodeURIComponent(USER_ID as string)}`, {
     method: "POST", body: JSON.stringify({ parent_id: parentId }),
   });
-  const leaf = splitPath(folder.name).pop()!;
+  const leaf = splitPath(dir.name).pop()!;
   return to.trim() ? `${splitPath(to).join("/")}/${leaf}` : leaf;
 }
 
 export async function saveNote(params: {
-  project?: string;
+  folder?: string;
   title: string;
   content: string;
 }): Promise<NoteSummary> {
@@ -184,17 +184,17 @@ export async function saveNote(params: {
   if (!title) {
     throw new Error("Note title must not be empty.");
   }
-  const project = normalizeProject(params.project);
-  let folder = await findRootFolder(project);
-  if (!folder) {
-    await createProject(project);
-    folder = await findRootFolder(project);
+  const folder = normalizeFolder(params.folder);
+  let dir = await findRootFolder(folder);
+  if (!dir) {
+    await createFolder(folder);
+    dir = await findRootFolder(folder);
   }
-  if (!folder) {
-    throw new Error(`Could not create or find project "${project}".`);
+  if (!dir) {
+    throw new Error(`Could not create or find folder "${folder}".`);
   }
 
-  const siblings = await listNotesIn(folder.id);
+  const siblings = await listNotesIn(dir.id);
   const name = resolveUniqueName(siblings.map((s) => s.name), title);
 
   const body = params.content.trim();
@@ -202,54 +202,54 @@ export async function saveNote(params: {
 
   const created: PadEntry = await apiFetch(`/pad?user_id=${encodeURIComponent(USER_ID as string)}`, {
     method: "POST",
-    body: JSON.stringify({ type: "note", name, parent_id: folder.id, content: fileContent }),
+    body: JSON.stringify({ type: "note", name, parent_id: dir.id, content: fileContent }),
   });
-  return { project, title, filename: `(id: ${created.id})` };
+  return { folder, title, filename: `(id: ${created.id})` };
 }
 
-export async function getNote(params: { project?: string; title: string }): Promise<Note> {
-  const project = normalizeProject(params.project);
-  const folder = await findRootFolder(project);
-  if (!folder) {
-    throw new Error(`Project "${project}" does not exist.`);
+export async function getNote(params: { folder?: string; title: string }): Promise<Note> {
+  const folder = normalizeFolder(params.folder);
+  const dir = await findRootFolder(folder);
+  if (!dir) {
+    throw new Error(`Folder "${folder}" does not exist.`);
   }
 
-  const notes = await listNotesIn(folder.id);
+  const notes = await listNotesIn(dir.id);
   const match = findByTitle(notes, params.title);
   if (!match) {
-    throw new Error(`No note matching "${params.title}" in project "${project}".`);
+    throw new Error(`No note matching "${params.title}" in folder "${folder}".`);
   }
 
-  return { project, title: match.name, filename: `(id: ${match.id})`, content: match.content };
+  return { folder, title: match.name, filename: `(id: ${match.id})`, content: match.content };
 }
 
-export async function listNotes(params: { project?: string }): Promise<NoteSummary[]> {
-  const folders = params.project ? [await findRootFolder(normalizeProject(params.project))] : await listRootFolders();
+export async function listNotes(params: { folder?: string }): Promise<NoteSummary[]> {
+  const folders = params.folder ? [await findRootFolder(normalizeFolder(params.folder))] : await listRootFolders();
   const results: NoteSummary[] = [];
 
-  for (const folder of folders) {
-    if (!folder) continue;
-    const notes = await listNotesIn(folder.id);
+  for (const dir of folders) {
+    if (!dir) continue;
+    const notes = await listNotesIn(dir.id);
     // Newest first, matching the Taskpad page (Requirements_Taskpad 8.3 / 6.6).
     const newestFirst = notes.sort((a, b) =>
       (b.last_modified ?? "").localeCompare(a.last_modified ?? "") || a.name.localeCompare(b.name));
     for (const n of newestFirst) {
       results.push({
-        project: folder.name, title: n.name, filename: `(id: ${n.id})`, lastModified: n.last_modified,
+        folder: dir.name, title: n.name, filename: `(id: ${n.id})`, lastModified: n.last_modified,
       });
     }
   }
   return results;
 }
 
-export async function getProjectAllNotes(project?: string): Promise<{ project: string; content: string }> {
-  const projectName = normalizeProject(project);
-  const folder = await findRootFolder(projectName);
-  if (!folder) {
-    throw new Error(`Project "${projectName}" does not exist.`);
+export async function getFolderAllNotes(folder?: string): Promise<{ folder: string; content: string }> {
+  const folderName = normalizeFolder(folder);
+  const dir = await findRootFolder(folderName);
+  if (!dir) {
+    throw new Error(`Folder "${folderName}" does not exist.`);
   }
 
-  const notes = await listNotesIn(folder.id);
+  const notes = await listNotesIn(dir.id);
   // Always prepend "# {name}" explicitly rather than trusting each note's own
   // content to already have a reliable top-level heading - some notes start
   // with a sub-heading ("## ...") or a hashtag-style tag ("#tag ..."), both of
@@ -273,17 +273,17 @@ export async function getProjectAllNotes(project?: string): Promise<{ project: s
     })
     .join("\n\n");
 
-  return { project: projectName, content: combined };
+  return { folder: folderName, content: combined };
 }
 
-export async function searchNotes(params: { query: string; project?: string }): Promise<SearchResult[]> {
-  const folders = params.project ? [await findRootFolder(normalizeProject(params.project))] : await listRootFolders();
+export async function searchNotes(params: { query: string; folder?: string }): Promise<SearchResult[]> {
+  const folders = params.folder ? [await findRootFolder(normalizeFolder(params.folder))] : await listRootFolders();
   const needle = params.query.toLowerCase();
   const results: SearchResult[] = [];
 
-  for (const folder of folders) {
-    if (!folder) continue;
-    const notes = await listNotesIn(folder.id);
+  for (const dir of folders) {
+    if (!dir) continue;
+    const notes = await listNotesIn(dir.id);
     for (const n of notes.sort((a, b) => a.name.localeCompare(b.name))) {
       const content = n.content ?? "";
       const idx = content.toLowerCase().indexOf(needle);
@@ -293,7 +293,7 @@ export async function searchNotes(params: { query: string; project?: string }): 
       const snippet = `${start > 0 ? "…" : ""}${content.slice(start, end).replace(/\n/g, " ")}${
         end < content.length ? "…" : ""
       }`;
-      results.push({ project: folder.name, title: n.name, filename: `(id: ${n.id})`, snippet });
+      results.push({ folder: dir.name, title: n.name, filename: `(id: ${n.id})`, snippet });
     }
   }
   return results;
@@ -301,14 +301,14 @@ export async function searchNotes(params: { query: string; project?: string }): 
 
 // Exact (normalized) title match only. Unlike getNote's prefix fallback, a
 // near-miss must never edit or delete a different note.
-async function findNoteExact(project: string, title: string): Promise<{ folder: PadEntry; note: PadEntry; siblings: PadEntry[] }> {
-  const folder = await findRootFolder(project);
-  if (!folder) throw new Error(`Project "${project}" does not exist.`);
-  const notes = await listNotesIn(folder.id);
+async function findNoteExact(folder: string, title: string): Promise<{ dir: PadEntry; note: PadEntry; siblings: PadEntry[] }> {
+  const dir = await findRootFolder(folder);
+  if (!dir) throw new Error(`Folder "${folder}" does not exist.`);
+  const notes = await listNotesIn(dir.id);
   const target = normalizeForMatch(title);
   const note = notes.find((n) => normalizeForMatch(n.name) === target);
-  if (!note) throw new Error(`No note titled "${title}" in project "${project}".`);
-  return { folder, note, siblings: notes.filter((n) => n.id !== note.id) };
+  if (!note) throw new Error(`No note titled "${title}" in folder "${folder}".`);
+  return { dir, note, siblings: notes.filter((n) => n.id !== note.id) };
 }
 
 function withTitleLine(title: string, body: string): string {
@@ -318,13 +318,13 @@ function withTitleLine(title: string, body: string): string {
 
 // Edit a note in place (Requirements_Taskpad 8.1): new content and/or a new title.
 export async function updateNote(params: {
-  project?: string;
+  folder?: string;
   title: string;
   content?: string;
   newTitle?: string;
 }): Promise<NoteSummary> {
-  const project = normalizeProject(params.project);
-  const { note, siblings } = await findNoteExact(project, params.title);
+  const folder = normalizeFolder(params.folder);
+  const { note, siblings } = await findNoteExact(folder, params.title);
   const body: Record<string, string> = {};
 
   let name = note.name;
@@ -350,18 +350,18 @@ export async function updateNote(params: {
     `/pad/${encodeURIComponent(note.id)}?user_id=${encodeURIComponent(USER_ID as string)}`,
     { method: "PATCH", body: JSON.stringify(body) }
   );
-  return { project, title: updated.name, filename: `(id: ${updated.id})`, lastModified: updated.last_modified };
+  return { folder, title: updated.name, filename: `(id: ${updated.id})`, lastModified: updated.last_modified };
 }
 
 // Delete a note (Requirements_Taskpad 8.2). Soft delete: restorable from the Taskpad page's Undo.
-export async function deleteNote(params: { project?: string; title: string }): Promise<NoteSummary> {
-  const project = normalizeProject(params.project);
-  const { note } = await findNoteExact(project, params.title);
+export async function deleteNote(params: { folder?: string; title: string }): Promise<NoteSummary> {
+  const folder = normalizeFolder(params.folder);
+  const { note } = await findNoteExact(folder, params.title);
   await apiFetch(
     `/pad/${encodeURIComponent(note.id)}?user_id=${encodeURIComponent(USER_ID as string)}`,
     { method: "DELETE" }
   );
-  return { project, title: note.name, filename: `(id: ${note.id})` };
+  return { folder, title: note.name, filename: `(id: ${note.id})` };
 }
 
 
@@ -392,27 +392,27 @@ export function pacificDate(d = new Date()): string {
 }
 
 async function folderOrCreate(name: string): Promise<PadEntry> {
-  let folder = await findRootFolder(name);
-  if (!folder) {
-    await createProject(name);
-    folder = await findRootFolder(name);
+  let dir = await findRootFolder(name);
+  if (!dir) {
+    await createFolder(name);
+    dir = await findRootFolder(name);
   }
-  if (!folder) throw new Error(`Could not create or find project "${name}".`);
-  return folder;
+  if (!dir) throw new Error(`Could not create or find folder "${name}".`);
+  return dir;
 }
 
 // Always a new note in inbox, titled by the stamp. No lookup, no merging (2.4.1 Q1).
 export async function quickNote(text: string): Promise<NoteSummary> {
   const body = text.trim();
   if (!body) throw new Error("Note text must not be empty.");
-  const folder = await folderOrCreate(INBOX);
-  const siblings = await listNotesIn(folder.id);
+  const dir = await folderOrCreate(INBOX);
+  const siblings = await listNotesIn(dir.id);
   const name = resolveUniqueName(siblings.map((s) => s.name), stamp());
   const created: PadEntry = await apiFetch(`/pad?${q()}`, {
     method: "POST",
-    body: JSON.stringify({ type: "note", name, parent_id: folder.id, content: `# ${name}\n\n${body}\n` }),
+    body: JSON.stringify({ type: "note", name, parent_id: dir.id, content: `# ${name}\n\n${body}\n` }),
   });
-  return { project: INBOX, title: name, filename: `(id: ${created.id})` };
+  return { folder: INBOX, title: name, filename: `(id: ${created.id})` };
 }
 
 function entry(text: string): string {
@@ -423,23 +423,23 @@ function entry(text: string): string {
 // Append a stamped entry to today's journal note, creating it if missing (2.4.1 Q5).
 export async function addJournal(text: string): Promise<NoteSummary> {
   if (!text.trim()) throw new Error("Journal text must not be empty.");
-  const folder = await folderOrCreate("journal");
+  const dir = await folderOrCreate("journal");
   const today = pacificDate();
-  const notes = await listNotesIn(folder.id);
+  const notes = await listNotesIn(dir.id);
   const note = notes.find((n) => n.name === today) ?? notes.find((n) => n.name.startsWith(today));
   if (!note) {
     const created: PadEntry = await apiFetch(`/pad?${q()}`, {
       method: "POST",
-      body: JSON.stringify({ type: "note", name: today, parent_id: folder.id,
+      body: JSON.stringify({ type: "note", name: today, parent_id: dir.id,
         content: `# ${today}\n\n${entry(text)}\n` }),
     });
-    return { project: "journal", title: today, filename: `(id: ${created.id})` };
+    return { folder: "journal", title: today, filename: `(id: ${created.id})` };
   }
   const current = (note.content ?? "").replace(/\s+$/, "");
   await apiFetch(`/pad/${encodeURIComponent(note.id)}?${q()}`, {
     method: "PATCH", body: JSON.stringify({ content: `${current}\n${entry(text)}\n` }),
   });
-  return { project: "journal", title: note.name, filename: `(id: ${note.id})` };
+  return { folder: "journal", title: note.name, filename: `(id: ${note.id})` };
 }
 
 // Add text to the end of a note; a table row goes in as the table's first row (2.4.1 H2).
@@ -456,14 +456,14 @@ export function appendText(content: string, text: string): string {
   return `${lines.join("\n")}\n${add}\n`;
 }
 
-export async function appendToNote(params: { project?: string; title: string; text: string }): Promise<NoteSummary> {
+export async function appendToNote(params: { folder?: string; title: string; text: string }): Promise<NoteSummary> {
   if (!params.text.trim()) throw new Error("Text must not be empty.");
-  const project = normalizeProject(params.project);
-  const { note } = await findNoteExact(project, params.title);
+  const folder = normalizeFolder(params.folder);
+  const { note } = await findNoteExact(folder, params.title);
   await apiFetch(`/pad/${encodeURIComponent(note.id)}?${q()}`, {
     method: "PATCH", body: JSON.stringify({ content: appendText(note.content ?? "", params.text) }),
   });
-  return { project, title: note.name, filename: `(id: ${note.id})` };
+  return { folder, title: note.name, filename: `(id: ${note.id})` };
 }
 
 function countTree(node: any): { folders: number; notes: number } {
@@ -477,15 +477,15 @@ function countTree(node: any): { folders: number; notes: number } {
 }
 
 // Delete a folder and everything in it. Without confirm, only reports (2.4.1 B3).
-export async function deleteProject(project: string, confirm: boolean): Promise<string> {
-  const name = project.trim();
-  const folder = await findRootFolder(name);
-  if (!folder) throw new Error(`Project "${name}" does not exist.`);
-  const tree = await apiFetch(`/pad/tree?${q()}&root_id=${encodeURIComponent(folder.id)}`);
+export async function deleteFolder(folder: string, confirm: boolean): Promise<string> {
+  const name = folder.trim();
+  const dir = await findRootFolder(name);
+  if (!dir) throw new Error(`Folder "${name}" does not exist.`);
+  const tree = await apiFetch(`/pad/tree?${q()}&root_id=${encodeURIComponent(dir.id)}`);
   const { folders, notes } = countTree(tree);
-  const what = `"${folder.name}" with ${notes} note(s)${folders ? ` and ${folders} subfolder(s)` : ""}`;
+  const what = `"${dir.name}" with ${notes} note(s)${folders ? ` and ${folders} subfolder(s)` : ""}`;
   if (!confirm) return `Would delete ${what}. Nothing deleted yet: ask Peter, then call again with confirm: true.`;
-  await apiFetch(`/pad/${encodeURIComponent(folder.id)}?${q()}`, { method: "DELETE" });
+  await apiFetch(`/pad/${encodeURIComponent(dir.id)}?${q()}`, { method: "DELETE" });
   return `Deleted ${what}.`;
 }
 

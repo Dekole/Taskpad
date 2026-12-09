@@ -16,7 +16,7 @@ export function normalizeForMatch(s: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-// Given existing names in the same scope (e.g. sibling notes in a project),
+// Given existing names in the same scope (e.g. sibling notes in a folder),
 // returns `desiredName` unchanged if it doesn't collide, or a suffixed
 // variant ("Groceries (2)") if it does - mirrors storage.ts's filename
 // "-2"/"-3" collision handling, but as a user-facing suffix instead of a

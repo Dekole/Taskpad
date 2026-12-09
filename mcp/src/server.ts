@@ -13,12 +13,12 @@ function errorResult(err: unknown) {
 
 // Sent to every client when it connects (2.4.1 S3): claude.ai, the phone and Claude Code.
 export const INSTRUCTIONS = `Taskpad is Peter's tasks + notes app, shared by all his AIs.
-Before your first write in a conversation, read the map: get_note(project: "skills", title: "README").
+Before your first write in a conversation, read the map: get_note(folder: "skills", title: "README").
 Routing:
 - Tasks ("add a task", "what's on my list", "mark X done") -> the task tools (list_tasks, add_task, ...). Never notes.
 - A generic note ("take a note", "note that", "remember this") -> quick_note. It always makes a new note in inbox.
 - Journal -> add_journal, only when Peter says journal, diary or today's entry.
-- Anything else -> the normal note tools, naming the folder (project) by path, e.g. "Work/First Resonance".
+- Anything else -> the normal note tools, naming the folder by path, e.g. "Work/First Resonance".
 - When you add a task, pass session: a short name for this chat, so Peter sees who added it.
 Task replies include a link to the Tasks page: ${storage.TASKS_URL}`;
 
@@ -60,14 +60,14 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
   registerQuickNote(server);
 
   server.tool(
-    "list_projects",
-    'List every project (folder) by its path, e.g. "Work/First Resonance". Use these paths as the project argument of the other tools.',
+    "list_folders",
+    'List every folder by its path, e.g. "Work/First Resonance". Use these paths as the folder argument of the other tools.',
     {},
     async () => {
       try {
-        const projects = await storage.listProjects();
+        const folders = await storage.listFolders();
         return textResult(
-          projects.length ? projects.join("\n") : "No projects yet."
+          folders.length ? folders.join("\n") : "No folders yet."
         );
       } catch (err) {
         return errorResult(err);
@@ -76,13 +76,13 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
   );
 
   server.tool(
-    "create_project",
-    'Create a project (folder). Use a path for subfolders, e.g. "Work/First Resonance"; missing parents are created. Up to 5 levels counting the note.',
-    { project: z.string().optional().describe('Project name or path, e.g. "Notes/Lists"') },
-    async ({ project }) => {
+    "create_folder",
+    'Create a folder. Use a path for subfolders, e.g. "Work/First Resonance"; missing parents are created. Up to 5 levels counting the note.',
+    { folder: z.string().optional().describe('Folder name or path, e.g. "Notes/Lists"') },
+    async ({ folder }) => {
       try {
-        const created = await storage.createProject(project ?? storage.DEFAULT_PROJECT);
-        return textResult(`Project "${created}" is ready.`);
+        const created = await storage.createFolder(folder ?? storage.DEFAULT_FOLDER);
+        return textResult(`Folder "${created}" is ready.`);
       } catch (err) {
         return errorResult(err);
       }
@@ -91,17 +91,17 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "create_note",
-    'Create a new note with a title in a named project (folder). If project is omitted, the note goes to "inbox". For a generic "take a note", prefer quick_note. Every note must have a short title; if it is taken, the new note is named "Title (2)". To change an existing note, use update_note or append_to_note.',
+    'Create a new note with a title in a named folder. If folder is omitted, the note goes to "inbox". For a generic "take a note", prefer quick_note. Every note must have a short title; if it is taken, the new note is named "Title (2)". To change an existing note, use update_note or append_to_note.',
     {
-      project: z.string().optional().describe('Project name, defaults to "inbox"'),
+      folder: z.string().optional().describe('Folder name, defaults to "inbox"'),
       title: z.string().describe("Short title for the note"),
       content: z.string().describe("Body of the note"),
     },
-    async ({ project, title, content }) => {
+    async ({ folder, title, content }) => {
       try {
-        const summary = await storage.saveNote({ project: project ?? storage.INBOX, title, content });
+        const summary = await storage.saveNote({ folder: folder ?? storage.INBOX, title, content });
         return textResult(
-          `Created "${summary.title}" in project "${summary.project}" (${summary.filename}).`
+          `Created "${summary.title}" in folder "${summary.folder}" (${summary.filename}).`
         );
       } catch (err) {
         return errorResult(err);
@@ -111,15 +111,15 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "get_note",
-    'Retrieve a single note by title from a project (defaults to "default").',
+    'Retrieve a single note by title from a folder (defaults to "default").',
     {
-      project: z.string().optional().describe('Project name, defaults to "default"'),
+      folder: z.string().optional().describe('Folder name, defaults to "default"'),
       title: z.string().describe("Title (or slug) of the note to fetch"),
     },
-    async ({ project, title }) => {
+    async ({ folder, title }) => {
       try {
-        const note = await storage.getNote({ project, title });
-        return textResult(`# ${note.title}\n(project: ${note.project})\n\n${note.content}`);
+        const note = await storage.getNote({ folder, title });
+        return textResult(`# ${note.title}\n(folder: ${note.folder})\n\n${note.content}`);
       } catch (err) {
         return errorResult(err);
       }
@@ -128,17 +128,17 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "list_notes",
-    "List notes with their titles, newest first, with each note's last edit time (UTC). If project is omitted, lists notes across all projects.",
+    "List notes with their titles, newest first, with each note's last edit time (UTC). If folder is omitted, lists notes across all folders.",
     {
-      project: z.string().optional().describe("Project name; omit to list across all projects"),
+      folder: z.string().optional().describe("Folder name; omit to list across all folders"),
     },
-    async ({ project }) => {
+    async ({ folder }) => {
       try {
-        const notes = await storage.listNotes({ project });
+        const notes = await storage.listNotes({ folder });
         if (!notes.length) return textResult("No notes found.");
         return textResult(
           notes
-            .map((n) => `[${n.project}] ${n.title} (${n.filename})${n.lastModified ? ` · edited ${n.lastModified}` : ""}`)
+            .map((n) => `[${n.folder}] ${n.title} (${n.filename})${n.lastModified ? ` · edited ${n.lastModified}` : ""}`)
             .join("\n")
         );
       } catch (err) {
@@ -149,17 +149,17 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "update_note",
-    'Edit an existing note in place: replace its content and/or rename it. Use this to change a note; create_note always makes a new one. The title must match exactly (case and punctuation ignored). Project defaults to "default".',
+    'Edit an existing note in place: replace its content and/or rename it. Use this to change a note; create_note always makes a new one. The title must match exactly (case and punctuation ignored). Folder defaults to "default".',
     {
-      project: z.string().optional().describe('Project name, defaults to "default"'),
+      folder: z.string().optional().describe('Folder name, defaults to "default"'),
       title: z.string().describe("Current title of the note"),
       content: z.string().optional().describe("New body; replaces the whole note"),
       new_title: z.string().optional().describe("New title, if renaming"),
     },
-    async ({ project, title, content, new_title }) => {
+    async ({ folder, title, content, new_title }) => {
       try {
-        const summary = await storage.updateNote({ project, title, content, newTitle: new_title });
-        return textResult(`Updated "${summary.title}" in project "${summary.project}" (${summary.filename}).`);
+        const summary = await storage.updateNote({ folder, title, content, newTitle: new_title });
+        return textResult(`Updated "${summary.title}" in folder "${summary.folder}" (${summary.filename}).`);
       } catch (err) {
         return errorResult(err);
       }
@@ -168,15 +168,15 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "delete_note",
-    'Delete a note. The title must match exactly (case and punctuation ignored). It can be restored from the Taskpad page right after. Project defaults to "default".',
+    'Delete a note. The title must match exactly (case and punctuation ignored). It can be restored from the Taskpad page right after. Folder defaults to "default".',
     {
-      project: z.string().optional().describe('Project name, defaults to "default"'),
+      folder: z.string().optional().describe('Folder name, defaults to "default"'),
       title: z.string().describe("Title of the note to delete"),
     },
-    async ({ project, title }) => {
+    async ({ folder, title }) => {
       try {
-        const summary = await storage.deleteNote({ project, title });
-        return textResult(`Deleted "${summary.title}" from project "${summary.project}".`);
+        const summary = await storage.deleteNote({ folder, title });
+        return textResult(`Deleted "${summary.title}" from folder "${summary.folder}".`);
       } catch (err) {
         return errorResult(err);
       }
@@ -185,18 +185,18 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "search_notes",
-    "Search note contents for a text query. If project is omitted, searches across all projects.",
+    "Search note contents for a text query. If folder is omitted, searches across all folders.",
     {
       query: z.string().describe("Text to search for"),
-      project: z.string().optional().describe("Project name; omit to search all projects"),
+      folder: z.string().optional().describe("Folder name; omit to search all folders"),
     },
-    async ({ query, project }) => {
+    async ({ query, folder }) => {
       try {
-        const results = await storage.searchNotes({ query, project });
+        const results = await storage.searchNotes({ query, folder });
         if (!results.length) return textResult("No matches found.");
         return textResult(
           results
-            .map((r) => `[${r.project}] ${r.title} (${r.filename}): ${r.snippet}`)
+            .map((r) => `[${r.folder}] ${r.title} (${r.filename}): ${r.snippet}`)
             .join("\n")
         );
       } catch (err) {
@@ -206,15 +206,15 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
   );
 
   server.tool(
-    "get_project_all_notes",
-    'Fetch every note in a project as one combined document, each note as its own section. If project is omitted, uses the "default" project.',
+    "get_folder_all_notes",
+    'Fetch every note in a folder as one combined document, each note as its own section. If folder is omitted, uses the "default" folder.',
     {
-      project: z.string().optional().describe('Project name, defaults to "default"'),
+      folder: z.string().optional().describe('Folder name, defaults to "default"'),
     },
-    async ({ project }) => {
+    async ({ folder }) => {
       try {
-        const result = await storage.getProjectAllNotes(project);
-        return textResult(result.content || `No notes in project "${result.project}".`);
+        const result = await storage.getFolderAllNotes(folder);
+        return textResult(result.content || `No notes in folder "${result.folder}".`);
       } catch (err) {
         return errorResult(err);
       }
@@ -239,14 +239,14 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
     "append_to_note",
     "Add text to the end of an existing note without rewriting it (e.g. a line on a list). If the text is a table row (starts with |) and the note has a table, it goes in as the table's first row, newest on top (e.g. a weight log). Title must match exactly.",
     {
-      project: z.string().optional().describe('Project name, defaults to "default"'),
+      folder: z.string().optional().describe('Folder name, defaults to "default"'),
       title: z.string().describe("Title of the note"),
       text: z.string().describe("Text or table row to add"),
     },
-    async ({ project, title, text }) => {
+    async ({ folder, title, text }) => {
       try {
-        const s = await storage.appendToNote({ project, title, text });
-        return textResult(`Appended to "${s.title}" in project "${s.project}".`);
+        const s = await storage.appendToNote({ folder, title, text });
+        return textResult(`Appended to "${s.title}" in folder "${s.folder}".`);
       } catch (err) {
         return errorResult(err);
       }
@@ -254,15 +254,15 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
   );
 
   server.tool(
-    "delete_project",
-    "Delete a project (folder) and everything in it. Without confirm: true it only reports what would be deleted; show that to Peter and get a yes first. The fixed folders inbox, journal, ctx and skills can't be deleted.",
+    "delete_folder",
+    "Delete a folder and everything in it. Without confirm: true it only reports what would be deleted; show that to Peter and get a yes first. The fixed folders inbox, journal, ctx and skills can't be deleted.",
     {
-      project: z.string().describe("Project name"),
+      folder: z.string().describe("Folder name"),
       confirm: z.boolean().optional().describe("true only after Peter said yes"),
     },
-    async ({ project, confirm }) => {
+    async ({ folder, confirm }) => {
       try {
-        return textResult(await storage.deleteProject(project, confirm === true));
+        return textResult(await storage.deleteFolder(folder, confirm === true));
       } catch (err) {
         return errorResult(err);
       }
@@ -271,16 +271,16 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "move_note",
-    "Move a note to another project (folder). Both are given by path. The target must exist.",
+    "Move a note to another folder. Both are given by path. The target must exist.",
     {
-      project: z.string().optional().describe('Current project path, defaults to "default"'),
+      folder: z.string().optional().describe('Current folder path, defaults to "default"'),
       title: z.string().describe("Title of the note"),
-      to_project: z.string().describe('Target project path, e.g. "Personal/Lists"'),
+      to_folder: z.string().describe('Target folder path, e.g. "Personal/Lists"'),
     },
-    async ({ project, title, to_project }) => {
+    async ({ folder, title, to_folder }) => {
       try {
-        const s = await storage.moveNote({ project, title, toProject: to_project });
-        return textResult(`Moved "${s.title}" to "${s.project}".`);
+        const s = await storage.moveNote({ folder, title, toFolder: to_folder });
+        return textResult(`Moved "${s.title}" to "${s.folder}".`);
       } catch (err) {
         return errorResult(err);
       }
@@ -288,15 +288,15 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
   );
 
   server.tool(
-    "move_project",
-    'Move a project (folder) with everything in it under another project, or to the top level with to: "". Fails past 5 levels. Fixed folders (inbox, journal, ctx, skills) can\'t be moved.',
+    "move_folder",
+    'Move a folder with everything in it under another folder, or to the top level with to: "". Fails past 5 levels. Fixed folders (inbox, journal, ctx, skills) can\'t be moved.',
     {
-      project: z.string().describe("Project path to move"),
-      to: z.string().describe('New parent project path, or "" for top level'),
+      folder: z.string().describe("Folder path to move"),
+      to: z.string().describe('New parent folder path, or "" for top level'),
     },
-    async ({ project, to }) => {
+    async ({ folder, to }) => {
       try {
-        return textResult(`Moved to "${await storage.moveProject(project, to)}".`);
+        return textResult(`Moved to "${await storage.moveFolder(folder, to)}".`);
       } catch (err) {
         return errorResult(err);
       }
