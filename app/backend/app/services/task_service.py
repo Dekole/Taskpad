@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
-from app.db.models import Task
+from app.db.models import Task, User
 
 DATETIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 VALID_STATUSES = {"active", "done", "backlog", "expired"}
@@ -34,6 +34,9 @@ def _serialize(task: Task) -> dict:
         "last_modified": task.last_modified or "",
         "never_stale": task.never_stale,
         "days_stale": _days_stale(task.last_modified),
+        "notes": task.notes or "",
+        "added_by": task.added_by,
+        "linked_note_ids": list(task.linked_note_ids or []),
     }
 
 
@@ -58,7 +61,16 @@ def get_all_tasks(db: Session, user_id: str) -> dict:
     }
 
 
-def create_task(db: Session, user_id: str, title: str, category: str = "gray", due_date: str = "") -> dict:
+def create_task(db: Session, user_id: str, title: str, category: str | None = None, due_date: str = "",
+                notes: str = "", added_by: str | None = None,
+                linked_note_ids: list[str] | None = None) -> dict:
+    # Sticky color (2.4.1 G5): no color given = the last one used; a given one is remembered.
+    user = db.get(User, user_id)
+    if category in VALID_CATEGORIES:
+        if user is not None:
+            user.last_task_color = category
+    else:
+        category = (user.last_task_color if user is not None else None) or "gray"
     active_tasks = db.query(Task).filter(Task.user_id == user_id, Task.status == "active").all()
     new_order = max((t.task_order for t in active_tasks), default=-1) + 1
 
@@ -72,11 +84,24 @@ def create_task(db: Session, user_id: str, title: str, category: str = "gray", d
         task_order=new_order,
         last_modified=_now_str(),
         never_stale=False,
+        notes=notes,
+        added_by=added_by,
+        linked_note_ids=list(linked_note_ids or []),
     )
     db.add(task)
     db.commit()
     db.refresh(task)
     return _serialize(task)
+
+
+def get_task(db: Session, user_id: str, task_id: str) -> dict | None:
+    task = db.query(Task).filter(Task.id == task_id, Task.user_id == user_id).first()
+    return _serialize(task) if task else None
+
+
+def last_color(db: Session, user_id: str) -> str:
+    user = db.get(User, user_id)
+    return (user.last_task_color if user is not None else None) or "gray"
 
 
 def update_task(db: Session, user_id: str, task_id: str, updates: dict) -> dict | None:
@@ -94,6 +119,10 @@ def update_task(db: Session, user_id: str, task_id: str, updates: dict) -> dict 
         task.status = updates["status"]
     if "never_stale" in updates:
         task.never_stale = updates["never_stale"]
+    if "notes" in updates:
+        task.notes = updates["notes"]
+    if "linked_note_ids" in updates:
+        task.linked_note_ids = list(updates["linked_note_ids"])
     task.last_modified = _now_str()
 
     db.commit()
@@ -121,3 +150,9 @@ def delete_task(db: Session, user_id: str, task_id: str) -> bool:
     db.delete(task)
     db.commit()
     return True
+
+
+def tasks_linking(db: Session, user_id: str, note_id: str) -> list[dict]:
+    """Tasks that link to a note (shown on the note, v2.4 G4)."""
+    tasks = db.query(Task).filter(Task.user_id == user_id).all()
+    return [_serialize(t) for t in tasks if note_id in (t.linked_note_ids or [])]

@@ -12,7 +12,7 @@ import {
 } from "@dnd-kit/sortable";
 import { TaskRow } from "./TaskRow";
 
-export function TaskSection({ tasks, section, onUpdate, onResetStale, onDelete, onReorder }) {
+export function TaskSection({ tasks, section, onUpdate, onResetStale, onDelete, onReorder, onOpen }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
   const handleDragEnd = ({ active, over }) => {
@@ -39,6 +39,7 @@ export function TaskSection({ tasks, section, onUpdate, onResetStale, onDelete, 
               onUpdate={onUpdate}
               onResetStale={onResetStale}
               onDelete={onDelete}
+              onOpen={onOpen}
             />
           ))}
         </div>

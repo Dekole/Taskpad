@@ -7,6 +7,9 @@ import { createOAuthRouter, oauthMetadataHandler, verifyAccessToken } from "./oa
 
 const PORT = Number(process.env.PORT ?? 3000);
 const AUTH_TOKEN = process.env.MCP_AUTH_TOKEN;
+// 2.4.1 Q6: optional key that can only call quick_note (phone shortcut). Unset = off.
+const CAPTURE_KEY = process.env.MCP_CAPTURE_KEY || "";
+type Mode = "full" | "capture";
 
 const app = express();
 app.use(express.json());
@@ -29,6 +32,7 @@ app.use("/mcp/oauth", createOAuthRouter());
 function requireAuth(req: Request, res: Response, next: NextFunction) {
   if (!AUTH_TOKEN) {
     // No token configured: auth disabled (local/dev testing only).
+    res.locals.mode = "full";
     next();
     return;
   }
@@ -38,6 +42,12 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
   // Accept either the static token (Claude Code CLI) or a valid signed
   // access token from the Google-backed OAuth flow (Claude mobile/web).
   if (token === AUTH_TOKEN || (token && verifyAccessToken(token))) {
+    res.locals.mode = "full";
+    next();
+    return;
+  }
+  if (CAPTURE_KEY.length >= 16 && token === CAPTURE_KEY) {
+    res.locals.mode = "capture";
     next();
     return;
   }
@@ -51,6 +61,7 @@ const SESSION_IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
 interface Session {
   transport: StreamableHTTPServerTransport;
   lastActivity: number;
+  mode: Mode;
 }
 const sessions = new Map<string, Session>();
 
@@ -67,23 +78,28 @@ setInterval(() => {
 app.post("/mcp", requireAuth, async (req: Request, res: Response) => {
   try {
     const sessionId = req.header("mcp-session-id");
+    const mode: Mode = res.locals.mode === "capture" ? "capture" : "full";
     let transport: StreamableHTTPServerTransport;
 
     if (sessionId && sessions.has(sessionId)) {
       const session = sessions.get(sessionId)!;
+      if (session.mode !== mode) {
+        res.status(403).json({ error: "Forbidden: session belongs to a different key" });
+        return;
+      }
       session.lastActivity = Date.now();
       transport = session.transport;
     } else if (!sessionId && isInitializeRequest(req.body)) {
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (newSessionId) => {
-          sessions.set(newSessionId, { transport, lastActivity: Date.now() });
+          sessions.set(newSessionId, { transport, lastActivity: Date.now(), mode });
         },
       });
       transport.onclose = () => {
         if (transport.sessionId) sessions.delete(transport.sessionId);
       };
-      const server = createServer();
+      const server = createServer({ captureOnly: mode === "capture" });
       await server.connect(transport);
     } else {
       res.status(400).json({ error: "Bad Request: no valid session ID provided" });
@@ -106,6 +122,10 @@ async function handleSessionRequest(req: Request, res: Response) {
     res.status(400).json({ error: "Invalid or missing session ID" });
     return;
   }
+  if (session.mode !== (res.locals.mode === "capture" ? "capture" : "full")) {
+    res.status(403).json({ error: "Forbidden: session belongs to a different key" });
+    return;
+  }
   session.lastActivity = Date.now();
   await session.transport.handleRequest(req, res);
 }
@@ -114,5 +134,5 @@ app.get("/mcp", requireAuth, handleSessionRequest);
 app.delete("/mcp", requireAuth, handleSessionRequest);
 
 app.listen(PORT, () => {
-  console.log(`taskpad-mcp listening on port ${PORT} (auth ${AUTH_TOKEN ? "enabled" : "DISABLED"})`);
+  console.log(`taskpad-mcp listening on port ${PORT} (auth ${AUTH_TOKEN ? "enabled" : "DISABLED"}, capture key ${CAPTURE_KEY ? "on" : "off"})`);
 });

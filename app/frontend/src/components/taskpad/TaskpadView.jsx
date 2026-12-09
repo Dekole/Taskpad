@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { padApi } from "../../lib/api";
 import {
-  defaultFolder, entryDateLabel, isDatedFolder, joinTitleLine, resolveUniqueName,
-  sortNotes, splitTitleLine, todayIso, visibleFolders,
+  childFolders, defaultFolder, entryDateLabel, folderPath, isDatedFolder, joinTitleLine, moveTargets,
+  resolveUniqueName, sortNotes, splitTitleLine, subtreeIds, todayIso, treeFolders,
 } from "../../lib/notes";
+import { DeleteFolderDialog, MoveDialog } from "./Dialogs";
 import { FolderPane } from "./FolderPane";
+import { LinkedTasks } from "./LinkedTasks";
 import { MarkdownEditor } from "./MarkdownEditor";
 
 const AUTOSAVE_MS = 1200; // 6.2
@@ -41,7 +43,22 @@ function SaveStatus({ status }) {
   );
 }
 
-export function TaskpadView({ onUnauthorized }) {
+// The whole tree: folders from the outline, then each folder's notes (with content).
+async function loadAll() {
+  const rows = await padApi.outline();
+  const all = treeFolders(rows.filter((r) => r.type === "folder"));
+  const lists = await Promise.all(all.map((f) => padApi.listNotes(f.id)));
+  return { all, byFolder: Object.fromEntries(all.map((f, i) => [f.id, sortNotes(lists[i])])) };
+}
+
+const ancestorsOf = (folders, id) => {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const out = [];
+  for (let cur = byId.get(id); cur; cur = byId.get(cur.parent_id)) out.push(cur.id);
+  return out;
+};
+
+export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
   const [folders, setFolders] = useState([]);
   const [notesByFolder, setNotesByFolder] = useState({});
   const [openFolderId, setOpenFolderId] = useState(null);
@@ -54,7 +71,10 @@ export function TaskpadView({ onUnauthorized }) {
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [paneOpen, setPaneOpen] = useState(false); // mobile drawer (2.8)
-  const [creatingFolder, setCreatingFolder] = useState(false); // 2.10
+  const [creatingFolder, setCreatingFolder] = useState(null); // { parentId } (2.10, A3)
+  const [renamingId, setRenamingId] = useState(null);
+  const [moveDlg, setMoveDlg] = useState(null); // { kind, id, name, parentId }
+  const [deleteDlg, setDeleteDlg] = useState(null); // { folder, notes, folders }
 
   // Refs mirror state for the async save logic, so it never reads stale values.
   const draftRef = useRef(null);
@@ -69,6 +89,8 @@ export function TaskpadView({ onUnauthorized }) {
   const focusAfterOpen = useRef(null);
 
   const setDraftBoth = (d) => { draftRef.current = d; setDraft(d); };
+  const foldersRef = useRef([]);
+  foldersRef.current = folders;
   const setNotesBoth = (updater) => {
     setNotesByFolder((prev) => {
       const next = typeof updater === "function" ? updater(prev) : updater;
@@ -158,6 +180,7 @@ export function TaskpadView({ onUnauthorized }) {
     setStatus({ kind: "idle" });
     setOpenFolderId(folderId);
     focusAfterOpen.current = focus || null;
+    if (folderId) setExpanded((prev) => new Set([...prev, ...ancestorsOf(foldersRef.current, folderId)]));
     localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ folderId, noteId: note?.id || null }));
   };
 
@@ -182,10 +205,8 @@ export function TaskpadView({ onUnauthorized }) {
     let cancelled = false;
     (async () => {
       try {
-        const all = visibleFolders(await padApi.listFolders());
-        const lists = await Promise.all(all.map((f) => padApi.listNotes(f.id)));
+        const { all, byFolder } = await loadAll();
         if (cancelled) return;
-        const byFolder = Object.fromEntries(all.map((f, i) => [f.id, sortNotes(lists[i])]));
         setFolders(all);
         setNotesBoth(byFolder);
 
@@ -195,7 +216,7 @@ export function TaskpadView({ onUnauthorized }) {
         if (!folder) { setLoading(false); return; }
         const notes = byFolder[folder.id] || [];
         const note = notes.find((n) => n.id === last?.noteId) || notes[0] || null;
-        setExpanded(new Set([folder.id]));
+        setExpanded(new Set(ancestorsOf(all, folder.id)));
         showNote(note, folder.id);
       } catch (e) {
         handleError(e);
@@ -261,17 +282,21 @@ export function TaskpadView({ onUnauthorized }) {
 
   // ---- New folder (2.10) ----
 
-  const startFolder = () => { setCreatingFolder(true); setPaneOpen(true); };
+  const startFolder = (parentId = null) => {
+    setCreatingFolder({ parentId });
+    setPaneOpen(true);
+    if (parentId) setExpanded((prev) => new Set(prev).add(parentId));
+  };
 
-  const onCreateFolder = async (raw) => {
+  const onCreateFolder = async (raw, parentId = null) => {
     // "_" folders are hidden (2.2), so strip a leading underscore.
     const wanted = raw.trim().replace(/^_+/, "").trim();
     if (!wanted) return false;
     if (!(await save())) return false;
-    const name = resolveUniqueName(folders.map((f) => f.name), wanted);
+    const name = resolveUniqueName(childFolders(folders, parentId).map((f) => f.name), wanted);
     try {
-      const created = await padApi.createFolder(name);
-      setFolders((prev) => visibleFolders([...prev, created]));
+      const created = await padApi.createFolder(name, parentId);
+      setFolders((prev) => [...prev, created]);
       setNotesBoth((prev) => ({ ...prev, [created.id]: [] }));
       setExpanded((prev) => new Set(prev).add(created.id));
       showNote(null, created.id);
@@ -282,6 +307,107 @@ export function TaskpadView({ onUnauthorized }) {
       return false;
     }
   };
+
+  // ---- Folder menu: subfolder, move, rename, delete (2.4.1 A3, B2) ----
+
+  // Reload the tree after a move; keep the open note (it may now be in another folder).
+  const reloadTree = async () => {
+    const { all, byFolder } = await loadAll();
+    setFolders(all);
+    setNotesBoth(byFolder);
+    const d = draftRef.current;
+    if (d) {
+      const fid = Object.keys(byFolder).find((k) => byFolder[k].some((n) => n.id === d.id));
+      if (fid && fid !== d.folderId) {
+        setDraftBoth({ ...d, folderId: fid });
+        setOpenFolderId(fid);
+        setExpanded((prev) => new Set([...prev, ...ancestorsOf(all, fid)]));
+      }
+    }
+  };
+
+  const onFolderAction = (key, folder) => {
+    if (key === "subfolder") startFolder(folder.id);
+    if (key === "rename") setRenamingId(folder.id);
+    if (key === "move") setMoveDlg({ kind: "folder", id: folder.id, name: folder.name, parentId: folder.parent_id || null });
+    if (key === "delete") {
+      const ids = subtreeIds(folders, folder.id);
+      const notes = ids.reduce((sum, id) => sum + (notesRef.current[id] || []).length, 0);
+      setDeleteDlg({ folder, notes, folders: ids.length - 1 });
+    }
+  };
+
+  const onRename = async (folder, raw) => {
+    const wanted = raw.trim().replace(/^_+/, "").trim();
+    if (!wanted) return false;
+    const siblings = childFolders(folders, folder.parent_id || null).filter((f) => f.id !== folder.id);
+    const name = resolveUniqueName(siblings.map((f) => f.name), wanted);
+    try {
+      const updated = await padApi.rename(folder.id, name);
+      setFolders((prev) => prev.map((f) => (f.id === folder.id ? { ...f, name: updated.name } : f)));
+      return true;
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't rename: ${e.message}` });
+      return false;
+    }
+  };
+
+  const startMoveNote = () => {
+    const d = draftRef.current;
+    if (d) setMoveDlg({ kind: "note", id: d.id, name: d.name || "Untitled", parentId: d.folderId });
+  };
+
+  // Returns an error message, or null when done.
+  const onMove = async (targetId) => {
+    const m = moveDlg;
+    if (m.kind === "note" && draftRef.current?.id === m.id && !(await save())) return "Save the note first.";
+    try {
+      await padApi.move(m.id, targetId);
+    } catch (e) {
+      handleError(e);
+      return e.message;
+    }
+    setMoveDlg(null);
+    try {
+      await reloadTree();
+      if (targetId) setExpanded((prev) => new Set([...prev, targetId]));
+    } catch (e) {
+      handleError(e);
+    }
+    return null;
+  };
+
+  const onDeleteFolder = async () => {
+    const { folder } = deleteDlg;
+    const ids = new Set(subtreeIds(folders, folder.id));
+    if (draftRef.current && ids.has(draftRef.current.folderId) && !(await save())) return "Save the open note first.";
+    try {
+      await padApi.deleteFolder(folder.id);
+    } catch (e) {
+      handleError(e);
+      return e.message;
+    }
+    setDeleteDlg(null);
+    setFolders((prev) => prev.filter((f) => !ids.has(f.id)));
+    setNotesBoth((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !ids.has(k))));
+    if (draftRef.current && ids.has(draftRef.current.folderId)) {
+      dirtyRef.current = false;
+      showNote(null, folder.parent_id || null);
+    }
+    return null;
+  };
+
+  // Open a note asked for from elsewhere (a task's linked note, 2.4.1 G3).
+  useEffect(() => {
+    if (!openNoteRequest || loading) return;
+    const byFolder = notesRef.current;
+    const fid = Object.keys(byFolder).find((k) => byFolder[k].some((n) => n.id === openNoteRequest.id));
+    if (!fid) return;
+    setExpanded((prev) => new Set([...prev, ...ancestorsOf(folders, fid)]));
+    openNote(byFolder[fid].find((n) => n.id === openNoteRequest.id), fid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openNoteRequest, loading]);
 
   // ---- Delete + Undo (3.2, 3.3) ----
 
@@ -387,9 +513,10 @@ export function TaskpadView({ onUnauthorized }) {
   if (loading) return page(<p className="text-sm text-[#6b717a]">Loading notes…</p>);
   if (loadError) return page(<p className="text-sm text-[#b42318]">Couldn&apos;t load notes: {loadError}</p>);
 
+  const pathText = folderPath(folders, draft?.folderId || openFolderId).join(" / ") || folderName;
   const crumb = draft && position >= 0
-    ? `${folderName} · ${position + 1} of ${chronological.length}`
-    : folderName ? `${folderName} · empty` : "";
+    ? `${pathText} · ${position + 1} of ${chronological.length}`
+    : pathText ? `${pathText} · empty` : "";
 
   return page(
     <>
@@ -409,9 +536,13 @@ export function TaskpadView({ onUnauthorized }) {
             expanded={expanded}
             currentId={draft?.id}
             creatingFolder={creatingFolder}
+            renamingId={renamingId}
             onStartFolder={startFolder}
             onCreateFolder={onCreateFolder}
-            onCancelFolder={() => setCreatingFolder(false)}
+            onCancelFolder={() => setCreatingFolder(null)}
+            onFolderAction={onFolderAction}
+            onRename={onRename}
+            onCancelRename={() => setRenamingId(null)}
             onFolderClick={onFolderClick}
             onCreate={onCreate}
             onOpenNote={(note) => {
@@ -443,6 +574,7 @@ export function TaskpadView({ onUnauthorized }) {
               <div className="flex-1" />
               <SaveStatus status={status} />
               <div className="flex gap-2">
+                <button type="button" className={outlineBtn} onClick={startMoveNote} disabled={!draft}>Move…</button>
                 <button type="button" className={outlineBtn} onClick={onRefresh} disabled={!draft}>↻ Refresh</button>
                 <button type="button" onClick={() => save({ force: true })} disabled={!draft}
                   className={`rounded-md border-0 bg-[#2563eb] px-[15px] py-1.5 text-[14.5px] font-medium text-white hover:bg-[#1d4ed8] disabled:opacity-50 disabled:cursor-not-allowed ${ring}`}>
@@ -489,6 +621,7 @@ export function TaskpadView({ onUnauthorized }) {
                 <div className="border-t border-[#f0f1f3] pt-2 text-[12.5px] text-[#6b717a]">
                   Formats as you type, like Obsidian: the line you&apos;re on shows Markdown, the rest renders. Autosaves · Ctrl/⌘+S saves now.
                 </div>
+                <LinkedTasks noteId={draft.id} onOpenTask={onOpenTask} />
               </>
             ) : (
               <div className="px-2.5 py-[60px] text-center text-[15px] text-[#6b717a]">
@@ -497,7 +630,7 @@ export function TaskpadView({ onUnauthorized }) {
                 ) : (
                   <>
                     <p>No folders yet. Create one to start writing.</p>
-                    <button type="button" onClick={startFolder}
+                    <button type="button" onClick={() => startFolder(null)}
                       className={`mt-4 rounded-md bg-[#2563eb] px-4 py-2 text-[14.5px] font-medium text-white hover:bg-[#1d4ed8] ${ring}`}>
                       + New folder
                     </button>
@@ -508,6 +641,24 @@ export function TaskpadView({ onUnauthorized }) {
           </div>
         </section>
       </div>
+
+      {moveDlg && (
+        <MoveDialog
+          name={moveDlg.name}
+          targets={moveTargets(folders, notesByFolder, moveDlg).filter((t) => moveDlg.kind === "folder" || t.id !== null)}
+          onMove={onMove}
+          onClose={() => setMoveDlg(null)}
+        />
+      )}
+      {deleteDlg && (
+        <DeleteFolderDialog
+          name={deleteDlg.folder.name}
+          notes={deleteDlg.notes}
+          folders={deleteDlg.folders}
+          onDelete={onDeleteFolder}
+          onClose={() => setDeleteDlg(null)}
+        />
+      )}
 
       {toast && (
         <div role="status"

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
 import { Plus } from "lucide-react";
 import { CategoryPicker } from "./CategoryDot";
 
@@ -7,13 +8,17 @@ export function AddTaskBar({ onAdd }) {
   const [category, setCategory] = useState("gray");
   const [dueDate, setDueDate] = useState("");
 
+  // Sticky color (2.4.1 G5): start with the last color used, on any device.
+  useEffect(() => {
+    api.lastColor().then((r) => r?.color && setCategory(r.color)).catch(() => {});
+  }, []);
+
   const handleAdd = () => {
     const trimmed = title.trim();
     if (!trimmed) return;
     onAdd(trimmed, category, dueDate);
     setTitle("");
-    setCategory("gray");
-    setDueDate("");
+    setDueDate(""); // the color stays for the next task
   };
 
   return (

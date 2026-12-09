@@ -40,8 +40,13 @@ class MoveRequest(BaseModel):
 # /{pad_id} route below, or FastAPI will match "tree"/"search" as a pad_id.
 
 @router.get("/tree")
-def get_tree(root_id: str, db: Session = Depends(get_db),
+def get_tree(root_id: str | None = None, db: Session = Depends(get_db),
         user_id: str = Depends(pad_user_id)):
+    """With root_id: that subtree with content. Without: every live folder and note,
+    no content (one call for the sidebar and the MCP, v2.4 A3)."""
+    if root_id is None:
+        pad_service.ensure_system_folders(db, user_id)
+        return pad_service.outline(db, user_id)
     tree = pad_service.get_pad_tree(db, user_id, root_id)
     if not tree:
         raise HTTPException(status_code=404, detail="Pad entry not found")
@@ -58,6 +63,8 @@ def search(q: str, parent_id: str | None = None, db: Session = Depends(get_db),
 def list_pad(type: str | None = None, parent_id: str | None = None,
              root_only: bool = False, db: Session = Depends(get_db),
         user_id: str = Depends(pad_user_id)):
+    if root_only:  # the page and the MCP both start here (2.4.1 S1)
+        pad_service.ensure_system_folders(db, user_id)
     return pad_service.list_pad(db, user_id, type, parent_id, root_only)
 
 
@@ -90,6 +97,8 @@ def update_pad(pad_id: str, body: UpdatePadRequest, db: Session = Depends(get_db
     expected = updates.pop("expected_last_modified", None)
     try:
         pad = pad_service.update_pad(db, user_id, pad_id, updates, expected)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except pad_service.VersionConflict as conflict:
         return JSONResponse(status_code=409, content={
             "detail": "Note changed elsewhere", "current": conflict.current,
@@ -135,7 +144,10 @@ def delete_pad(pad_id: str, db: Session = Depends(get_db),
 @router.post("/{pad_id}/restore")
 def restore_pad(pad_id: str, db: Session = Depends(get_db),
         user_id: str = Depends(pad_user_id)):
-    pad = pad_service.restore_pad(db, user_id, pad_id)
+    try:
+        pad = pad_service.restore_pad(db, user_id, pad_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not pad:
         raise HTTPException(status_code=404, detail="No deleted entry with that id")
     return pad

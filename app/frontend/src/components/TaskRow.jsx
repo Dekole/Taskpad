@@ -12,7 +12,7 @@ const STATUS_MOVE_OPTIONS = {
   expired: [{ label: "Move to Active", value: "active" }, { label: "Move to Backlog", value: "backlog" }, { label: "Move to Done", value: "done" }],
 };
 
-export function TaskRow({ task, section, onUpdate, onResetStale, onDelete }) {
+export function TaskRow({ task, section, onUpdate, onResetStale, onDelete, onOpen }) {
   const [showMoveMenu, setShowMoveMenu] = useState(false);
   const [showStaleMenu, setShowStaleMenu] = useState(false);
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
@@ -88,12 +88,24 @@ export function TaskRow({ task, section, onUpdate, onResetStale, onDelete }) {
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleTitleBlur(); } }}
           />
         ) : (
-          <p
-            className={`text-sm leading-snug cursor-text line-clamp-2 ${isDone ? "line-through text-gray-400" : "text-gray-800"}`}
-            onClick={() => setEditingTitle(true)}
-          >
-            {task.title || <span className="text-gray-300 italic">Untitled</span>}
-          </p>
+          <div className="flex items-center gap-1.5 min-w-0">
+            {/* Click opens the task (2.4.1 G2); double-click edits the title here. */}
+            <button
+              type="button"
+              title="Open task"
+              className={`min-w-0 text-left text-sm leading-snug line-clamp-2 hover:underline ${isDone ? "line-through text-gray-400" : "text-gray-800"}`}
+              onClick={() => (onOpen ? onOpen(task.id) : setEditingTitle(true))}
+              onDoubleClick={() => setEditingTitle(true)}
+            >
+              {task.title || <span className="text-gray-300 italic">Untitled</span>}
+            </button>
+            {task.added_by && (
+              <span title="Added by AI" className="shrink-0 rounded-full border border-[#ddd0fb] bg-[#f1ebff] px-1.5 text-[11px] font-medium text-[#5b21b6]">✦ AI</span>
+            )}
+            {(task.linked_note_ids || []).length > 0 && (
+              <span title="Linked notes" className="shrink-0 text-[11.5px] text-gray-400">🔗 {task.linked_note_ids.length}</span>
+            )}
+          </div>
         )}
       </div>
 
