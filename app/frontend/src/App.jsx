@@ -15,7 +15,15 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("done");
   const [showImport, setShowImport] = useState(false);
   // Top-level view (req 1.1), remembered between visits.
-  const [view, setView] = useState(() => localStorage.getItem("taskpad_view") || "tasks");
+  // ?view=tasks or ?view=taskpad opens that section (links from the MCP, 2.4.1 G6).
+  const [view, setView] = useState(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get("view");
+    if (fromUrl === "tasks" || fromUrl === "taskpad") {
+      localStorage.setItem("taskpad_view", fromUrl);
+      return fromUrl;
+    }
+    return localStorage.getItem("taskpad_view") || "tasks";
+  });
   const chooseView = (v) => { setView(v); localStorage.setItem("taskpad_view", v); };
 
   // Who is logged in comes from the session cookie, never from the URL (req 0.2).

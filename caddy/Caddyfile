@@ -23,12 +23,6 @@ taskpad.duckdns.org {
         reverse_proxy backend:8080
     }
 
-    # Todo_AI thread on the Tasks tab (v2.4 G5): session cookie or service token.
-    @todoai path /api/todo-ai /api/todo-ai/*
-    handle @todoai {
-        reverse_proxy backend:8080
-    }
-
     handle /api/health {
         reverse_proxy backend:8080
     }

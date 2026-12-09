@@ -18,6 +18,25 @@ class BulletWidget extends WidgetType {
   }
 }
 
+// "- [ ]" / "- [x]" render as a clickable checkbox, like Obsidian (2.4.1 H1).
+class CheckboxWidget extends WidgetType {
+  constructor(checked, pos) { super(); this.checked = checked; this.pos = pos; }
+  eq(other) { return other.checked === this.checked && other.pos === this.pos; }
+  toDOM(view) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "cm-md-checkbox";
+    box.checked = this.checked;
+    box.setAttribute("aria-label", this.checked ? "Done" : "Not done");
+    box.addEventListener("mousedown", (e) => {
+      e.preventDefault(); // toggle without moving the cursor into the line
+      view.dispatch({ changes: { from: this.pos + 1, to: this.pos + 2, insert: this.checked ? " " : "x" } });
+    });
+    return box;
+  }
+  ignoreEvent() { return true; }
+}
+
 function splitRow(line) {
   let s = line.trim();
   if (s.startsWith("|")) s = s.slice(1);
@@ -61,6 +80,7 @@ const italic = Decoration.mark({ class: "cm-md-italic" });
 const headingLine = [1, 2, 3].map((n) => Decoration.line({ class: `cm-md-h${n}` }));
 const activeLine = Decoration.line({ class: "cm-md-active" });
 const rawTableLine = Decoration.line({ class: "cm-md-raw-table" });
+const doneText = Decoration.mark({ class: "cm-md-done" });
 
 function activeLines(state) {
   const lines = new Set();
@@ -111,8 +131,22 @@ function buildDecorations(state, focused) {
         }
         return;
       }
+      if (name === "TaskMarker") {
+        const checked = /x/i.test(state.sliceDoc(from, to));
+        if (!isActive(from)) {
+          decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, from) }).range(from, to));
+        }
+        const lineEnd = state.doc.lineAt(from).to;
+        const textStart = state.sliceDoc(to, to + 1) === " " ? to + 1 : to;
+        if (checked && lineEnd > textStart) decos.push(doneText.range(textStart, lineEnd));
+        return;
+      }
       if (name === "ListMark" && !isActive(from)) {
         const text = state.sliceDoc(from, to);
+        if (/^ \[[ xX]\]/.test(state.sliceDoc(to, to + 4))) {
+          decos.push(hide.range(from, to + 1)); // the checkbox replaces the bullet
+          return;
+        }
         if (text === "-" || text === "*" || text === "+") decos.push(bullet.range(from, to));
         return;
       }
@@ -171,6 +205,8 @@ const theme = EditorView.theme({
   ".cm-md-bold": { fontWeight: "700" },
   ".cm-md-italic": { fontStyle: "italic" },
   ".cm-md-bullet": { color: "#6b717a", display: "inline-block", width: "1.1em" },
+  ".cm-md-checkbox": { width: "15px", height: "15px", margin: "0 7px 0 1px", verticalAlign: "-2px", cursor: "pointer", accentColor: "#2563eb" },
+  ".cm-md-done": { color: "#8b919a", textDecoration: "line-through" },
   ".cm-md-raw-table": { fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace", fontSize: "14.5px" },
   ".cm-md-table-wrap": { overflowX: "auto", margin: "6px 0", padding: "0 4px", cursor: "text" },
   ".cm-md-table-wrap table": {

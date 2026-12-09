@@ -45,16 +45,12 @@ def get_tree(root_id: str | None = None, db: Session = Depends(get_db),
     """With root_id: that subtree with content. Without: every live folder and note,
     no content (one call for the sidebar and the MCP, v2.4 A3)."""
     if root_id is None:
+        pad_service.ensure_system_folders(db, user_id)
         return pad_service.outline(db, user_id)
     tree = pad_service.get_pad_tree(db, user_id, root_id)
     if not tree:
         raise HTTPException(status_code=404, detail="Pad entry not found")
     return tree
-
-
-@router.get("/trash")
-def trash(db: Session = Depends(get_db), user_id: str = Depends(pad_user_id)):
-    return pad_service.list_trash(db, user_id)
 
 
 @router.get("/search")
@@ -67,6 +63,8 @@ def search(q: str, parent_id: str | None = None, db: Session = Depends(get_db),
 def list_pad(type: str | None = None, parent_id: str | None = None,
              root_only: bool = False, db: Session = Depends(get_db),
         user_id: str = Depends(pad_user_id)):
+    if root_only:  # the page and the MCP both start here (2.4.1 S1)
+        pad_service.ensure_system_folders(db, user_id)
     return pad_service.list_pad(db, user_id, type, parent_id, root_only)
 
 

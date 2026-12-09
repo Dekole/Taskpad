@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
-from app.db.models import Task
+from app.db.models import Task, User
 
 DATETIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 VALID_STATUSES = {"active", "done", "backlog", "expired"}
@@ -61,9 +61,16 @@ def get_all_tasks(db: Session, user_id: str) -> dict:
     }
 
 
-def create_task(db: Session, user_id: str, title: str, category: str = "gray", due_date: str = "",
+def create_task(db: Session, user_id: str, title: str, category: str | None = None, due_date: str = "",
                 notes: str = "", added_by: str | None = None,
                 linked_note_ids: list[str] | None = None) -> dict:
+    # Sticky color (2.4.1 G5): no color given = the last one used; a given one is remembered.
+    user = db.get(User, user_id)
+    if category in VALID_CATEGORIES:
+        if user is not None:
+            user.last_task_color = category
+    else:
+        category = (user.last_task_color if user is not None else None) or "gray"
     active_tasks = db.query(Task).filter(Task.user_id == user_id, Task.status == "active").all()
     new_order = max((t.task_order for t in active_tasks), default=-1) + 1
 
@@ -85,6 +92,16 @@ def create_task(db: Session, user_id: str, title: str, category: str = "gray", d
     db.commit()
     db.refresh(task)
     return _serialize(task)
+
+
+def get_task(db: Session, user_id: str, task_id: str) -> dict | None:
+    task = db.query(Task).filter(Task.id == task_id, Task.user_id == user_id).first()
+    return _serialize(task) if task else None
+
+
+def last_color(db: Session, user_id: str) -> str:
+    user = db.get(User, user_id)
+    return (user.last_task_color if user is not None else None) or "gray"
 
 
 def update_task(db: Session, user_id: str, task_id: str, updates: dict) -> dict | None:

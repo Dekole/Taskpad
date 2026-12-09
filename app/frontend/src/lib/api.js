@@ -21,6 +21,7 @@ export const api = {
   logout: () => request("/api/auth/logout", { method: "POST" }),
 
   getTasks: () => request("/api/tasks"),
+  lastColor: () => request("/api/tasks/last-color"),
   createTask: (body) => request("/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   updateTask: (taskId, body) =>
     request(`/api/tasks/${taskId}`, { method: "PATCH", body: JSON.stringify(body) }),

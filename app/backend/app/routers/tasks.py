@@ -13,7 +13,7 @@ router = APIRouter()
 
 class CreateTaskRequest(BaseModel):
     title: str
-    category: str = "gray"
+    category: str | None = None  # None = last color used (2.4.1 G5)
     due_date: str = ""
     notes: str = ""
     added_by: str | None = None
@@ -46,9 +46,22 @@ def create_task(body: CreateTaskRequest, db: Session = Depends(get_db), user_id:
                                     body.notes, body.added_by, body.linked_note_ids)
 
 
+@router.get("/last-color")
+def get_last_color(db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
+    return {"color": task_service.last_color(db, user_id)}
+
+
 @router.get("/linked/{note_id}")
 def linked_tasks(note_id: str, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
     return task_service.tasks_linking(db, user_id, note_id)
+
+
+@router.get("/{task_id}")
+def get_task(task_id: str, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
+    task = task_service.get_task(db, user_id, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
 
 
 @router.patch("/{task_id}")

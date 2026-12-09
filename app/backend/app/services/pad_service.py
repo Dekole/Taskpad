@@ -7,6 +7,23 @@ from app.db.models import Pad
 DATETIME_FMT = "%Y-%m-%dT%H:%M:%S.{ms:03d}Z"  # e.g. 2026-12-02T18:04:05.123Z
 MAX_DEPTH = 5
 
+# 2.4.1 S1/S2: fixed top-level folders, created when missing and never deleted,
+# renamed or moved. README (in skills) maps the structure for every AI.
+SYSTEM_FOLDERS = ("inbox", "journal", "ctx", "skills")
+README_FOLDER = "skills"
+README_NAME = "README"
+README_CONTENT = """# README
+
+Map of this Taskpad, for every AI. Read this before your first write.
+
+- Tasks: the Tasks page. Use list_tasks, get_task, add_task, update_task, complete_task, delete_task. Not notes.
+- inbox: quick notes. "Take a note", "note that", "remember this" = quick_note (always a new note).
+- journal: one note per day, titled YYYY-MM-DD. Use add_journal only when Peter says journal, diary or today's entry.
+- ctx: Peter's context (memory) notes, named ctx_{topic}.
+- skills: how-to notes, one per skill, first line "Use when: ...". This README lives here.
+- Other folders: Peter's own notes. Use the normal note tools and name the folder.
+"""
+
 
 class VersionConflict(Exception):
     """The note changed on the server since the client loaded it (req 6.7)."""
@@ -24,6 +41,40 @@ def _check_name(type: str, name: str) -> None:
     """Folder names can't contain "/": MCP addresses folders by path (v2.4 A8)."""
     if type == "folder" and "/" in name:
         raise ValueError('Folder names can\'t contain "/"')
+
+
+def _is_protected(db: Session, pad: Pad) -> bool:
+    if pad.parent_id is None and pad.type == "folder" and pad.name in SYSTEM_FOLDERS:
+        return True
+    if pad.type == "note" and pad.name == README_NAME and pad.parent_id is not None:
+        parent = db.query(Pad).filter(Pad.id == pad.parent_id).first()
+        return bool(parent and parent.parent_id is None and parent.name == README_FOLDER)
+    return False
+
+
+def ensure_system_folders(db: Session, user_id: str) -> None:
+    """Create any missing fixed folder and the README note (idempotent)."""
+    roots = {p.name: p for p in _live(db.query(Pad).filter(
+        Pad.user_id == user_id, Pad.parent_id.is_(None), Pad.type == "folder")).all()}
+    changed = False
+    for name in SYSTEM_FOLDERS:
+        if name not in roots:
+            roots[name] = Pad(id=str(uuid.uuid4()), user_id=user_id, parent_id=None, type="folder",
+                              name=name, depth=1, content="", metadata_json={}, last_modified=_now_str())
+            db.add(roots[name])
+            changed = True
+    if changed:
+        db.flush()
+    home = roots[README_FOLDER]
+    has_readme = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == home.id,
+                                            Pad.type == "note", Pad.name == README_NAME)).first()
+    if not has_readme:
+        db.add(Pad(id=str(uuid.uuid4()), user_id=user_id, parent_id=home.id, type="note",
+                   name=README_NAME, depth=2, content=README_CONTENT, metadata_json={},
+                   last_modified=_now_str()))
+        changed = True
+    if changed:
+        db.commit()
 
 
 def _descendants(db: Session, user_id: str, pad_id: str, deleted_at: str | None = None) -> list[Pad]:
@@ -167,6 +218,8 @@ def update_pad(db: Session, user_id: str, pad_id: str, updates: dict,
         raise VersionConflict(_serialize(pad))
     if "name" in updates:
         _check_name(pad.type, updates["name"])
+        if updates["name"] != pad.name and _is_protected(db, pad):
+            raise ValueError(f'"{pad.name}" is a fixed entry and can\'t be renamed')
         pad.name = updates["name"]
     if "content" in updates:
         pad.content = updates["content"]
@@ -194,6 +247,8 @@ def move_pad(db: Session, user_id: str, pad_id: str, new_parent_id: str | None) 
     pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
+    if _is_protected(db, pad):
+        raise ValueError(f'"{pad.name}" is a fixed entry and can\'t be moved')
     inside = _descendants(db, user_id, pad.id)
     depth = 1
     if new_parent_id is not None:
@@ -222,11 +277,13 @@ def move_pad(db: Session, user_id: str, pad_id: str, new_parent_id: str | None) 
 
 
 def delete_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
-    """Soft delete (req 3.2). A folder takes everything inside with it, all with the
-    same deleted_at, so restore brings back exactly that set (v2.4 B1)."""
+    """Soft delete (req 3.2). A folder takes everything inside with it (2.4.1 B1).
+    Fixed folders and the README can't be deleted."""
     pad = _live(db.query(Pad).filter(Pad.id == pad_id, Pad.user_id == user_id)).first()
     if not pad:
         return None
+    if _is_protected(db, pad):
+        raise ValueError(f'"{pad.name}" is a fixed entry and can\'t be deleted')
     stamp = _now_str()
     inside = _descendants(db, user_id, pad.id) if pad.type == "folder" else []
     pad.deleted_at = stamp
@@ -240,8 +297,8 @@ def delete_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
 
 
 def restore_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
-    """Undo a delete: same ids, content and last_modified. A folder brings back what was
-    deleted with it; items deleted earlier on their own stay deleted (v2.4 B2)."""
+    """Undo a note delete (the page's Undo toast): same id, content and last_modified.
+    Folder restore isn't offered anywhere (2.4.1), but stays consistent if called."""
     pad = db.query(Pad).filter(
         Pad.id == pad_id, Pad.user_id == user_id, Pad.deleted_at.is_not(None)
     ).first()
@@ -261,23 +318,3 @@ def restore_pad(db: Session, user_id: str, pad_id: str) -> dict | None:
     result["restored_count"] = 1 + len(inside)
     return result
 
-
-def list_trash(db: Session, user_id: str, days: int = 30) -> list[dict]:
-    """Deleted entries from the last `days` days, one row per delete action (v2.4 B4)."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(DATETIME_FMT).format(ms=0)
-    rows = db.query(Pad).filter(Pad.user_id == user_id, Pad.deleted_at.is_not(None),
-                                Pad.deleted_at >= cutoff).all()
-    by_id = {r.id: r for r in rows}
-    out = []
-    for r in rows:
-        parent = by_id.get(r.parent_id)
-        if parent is not None and parent.deleted_at == r.deleted_at:
-            continue  # deleted as part of its folder; listed under the folder
-        count = sum(1 for x in rows if x.deleted_at == r.deleted_at)
-        parent_name = None
-        if r.parent_id:
-            p = db.query(Pad).filter(Pad.id == r.parent_id).first()
-            parent_name = p.name if p else None
-        out.append({"id": r.id, "type": r.type, "name": r.name, "parent_id": r.parent_id,
-                    "parent_name": parent_name, "deleted_at": r.deleted_at, "count": count})
-    return sorted(out, key=lambda x: x["deleted_at"], reverse=True)

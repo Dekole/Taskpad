@@ -1,4 +1,4 @@
-"""v2.4: nested folders, folder delete/restore, outline, trash, task tools, Todo_AI."""
+"""2.4.1: nested folders, folder delete, outline, fixed folders, task API, sticky color."""
 from conftest import OTHER, SERVICE, USER
 
 
@@ -55,28 +55,46 @@ def test_move_rejects_level_six(browser):
     assert r.status_code == 400 and "level 6" in r.json()["detail"]
 
 
-def test_folder_delete_and_restore_cascade(browser):
+def test_folder_delete_cascades(browser):
     f = mk(browser, "folder", "Lists")
     sub = mk(browser, "folder", "Anime", f["id"])
     n1 = mk(browser, "note", "Winter", sub["id"])
     n2 = mk(browser, "note", "Wishlist", f["id"])
-    gone = mk(browser, "note", "deleted earlier", f["id"])
-    browser.delete(f"/api/pad/{gone['id']}")
-
     r = browser.delete(f"/api/pad/{f['id']}")
     assert r.status_code == 200 and r.json()["deleted_count"] == 4
     for x in (f, sub, n1, n2):
         assert browser.get(f"/api/pad/{x['id']}").status_code == 404
-    names = [t["name"] for t in browser.get("/api/pad/trash").json()]
-    assert "Lists" in names and "Winter" not in names  # listed once, under its folder
+    assert browser.get("/api/pad/trash").status_code != 200  # no Trash view
 
-    # a child can't be restored while its folder is deleted
-    assert browser.post(f"/api/pad/{n1['id']}/restore").status_code == 400
-    r = browser.post(f"/api/pad/{f['id']}/restore")
-    assert r.status_code == 200 and r.json()["restored_count"] == 4
-    for x in (f, sub, n1, n2):
-        assert browser.get(f"/api/pad/{x['id']}").status_code == 200
-    assert browser.get(f"/api/pad/{gone['id']}").status_code == 404  # stays deleted
+
+def test_single_note_undo_still_works(browser):
+    f = mk(browser, "folder", "UndoHere")
+    n = mk(browser, "note", "oops", f["id"])
+    browser.delete(f"/api/pad/{n['id']}")
+    assert browser.post(f"/api/pad/{n['id']}/restore").status_code == 200
+    assert browser.get(f"/api/pad/{n['id']}").status_code == 200
+
+
+def test_fixed_folders_and_readme(browser):
+    roots = browser.get("/api/pad?root_only=true&type=folder").json()
+    names = [r["name"] for r in roots]
+    for name in ("inbox", "journal", "ctx", "skills"):
+        assert names.count(name) == 1
+    browser.get("/api/pad?root_only=true&type=folder")  # idempotent
+    roots = browser.get("/api/pad?root_only=true&type=folder").json()
+    assert [r["name"] for r in roots].count("inbox") == 1
+    skills = next(r for r in roots if r["name"] == "skills")
+    readme = next(n for n in browser.get(f"/api/pad?parent_id={skills['id']}&type=note").json()
+                  if n["name"] == "README")
+    assert "quick_note" in readme["content"]
+    inbox = next(r for r in roots if r["name"] == "inbox")
+    other = mk(browser, "folder", "Elsewhere")
+    assert browser.delete(f"/api/pad/{inbox['id']}").status_code == 400
+    assert browser.patch(f"/api/pad/{inbox['id']}", json={"name": "Inbox2"}).status_code == 400
+    assert browser.post(f"/api/pad/{inbox['id']}/move", json={"parent_id": other["id"]}).status_code == 400
+    assert browser.delete(f"/api/pad/{readme['id']}").status_code == 400
+    # README text stays editable
+    assert browser.patch(f"/api/pad/{readme['id']}", json={"content": "# README\n\nmine"}).status_code == 200
 
 
 def test_outline_has_everything_without_content(browser):
@@ -106,18 +124,14 @@ def test_tasks_accept_service_token_not_bare_user_id(anon):
     assert anon.get(f"/api/tasks/linked/n-1?user_id={OTHER}", headers=SERVICE).json() == []
 
 
-def test_todo_ai_thread(browser, anon):
-    r = anon.post(f"/api/todo-ai?user_id={USER}", headers=SERVICE,
-                  json={"author": "Claude", "text": "File 'USB speakers' under Wishlist?"})
-    item = r.json()
-    assert item["state"] == "open"
-    r = browser.post(f"/api/todo-ai/{item['id']}/reply", json={"text": "yes"})
-    assert r.json()["state"] == "answered" and r.json()["replies"][0]["author"] == "Peter"
-    answered = anon.get(f"/api/todo-ai?user_id={USER}&state=answered", headers=SERVICE).json()
-    assert any(x["id"] == item["id"] for x in answered)
-    r = anon.post(f"/api/todo-ai/{item['id']}/reply?user_id={USER}", headers=SERVICE,
-                  json={"author": "Claude", "text": "Filed."})
-    assert r.json()["state"] == "open"
-    assert browser.patch(f"/api/todo-ai/{item['id']}", json={"state": "done"}).json()["state"] == "done"
-    assert browser.patch(f"/api/todo-ai/{item['id']}", json={"state": "nope"}).status_code == 400
-    assert anon.get("/api/todo-ai").status_code == 401
+def test_sticky_color_and_get_task(anon):
+    q = f"?user_id={OTHER}"
+    assert anon.get(f"/api/tasks/last-color{q}", headers=SERVICE).json()["color"] == "gray"
+    anon.post(f"/api/tasks{q}", headers=SERVICE, json={"title": "a", "category": "red"})
+    assert anon.get(f"/api/tasks/last-color{q}", headers=SERVICE).json()["color"] == "red"
+    t = anon.post(f"/api/tasks{q}", headers=SERVICE, json={"title": "b"}).json()
+    assert t["category"] == "red"  # no color given = last used
+    got = anon.get(f"/api/tasks/{t['id']}{q}", headers=SERVICE)
+    assert got.status_code == 200 and got.json()["title"] == "b"
+    assert anon.get(f"/api/tasks/{t['id']}?user_id={USER}", headers=SERVICE).status_code == 404
+    assert anon.get(f"/api/tasks/last-color").status_code == 401

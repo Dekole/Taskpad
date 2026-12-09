@@ -40,6 +40,8 @@ services:
     environment:
       OAUTH_DIR: /data/oauth
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?}
+      # Optional (2.4.1 Q6): a key that can only call quick_note. Empty = off.
+      MCP_CAPTURE_KEY: ${MCP_CAPTURE_KEY:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?}
