@@ -7,6 +7,8 @@ import { LandingPage } from "./components/LandingPage";
 // Loaded on demand: the editor is ~500 kB, and the Tasks view doesn't need it.
 const TaskpadView = lazy(() =>
   import("./components/taskpad/TaskpadView").then((m) => ({ default: m.TaskpadView })));
+const TaskDetail = lazy(() =>
+  import("./components/TaskDetail").then((m) => ({ default: m.TaskDetail })));
 import { useTasks } from "./hooks/useTasks";
 import { api } from "./lib/api";
 
@@ -24,7 +26,11 @@ export default function App() {
     }
     return localStorage.getItem("taskpad_view") || "tasks";
   });
-  const chooseView = (v) => { setView(v); localStorage.setItem("taskpad_view", v); };
+  const chooseView = (v) => { setView(v); localStorage.setItem("taskpad_view", v); setSelTask(null); };
+  const [selTask, setSelTask] = useState(null); // task open on its own screen (2.4.1 G2)
+  const [noteRequest, setNoteRequest] = useState(null); // { id } note to open on the Taskpad tab
+  const openTask = (id) => { setView("tasks"); localStorage.setItem("taskpad_view", "tasks"); setSelTask(id); window.scrollTo(0, 0); };
+  const openNoteFromTask = (id) => { setSelTask(null); setView("taskpad"); localStorage.setItem("taskpad_view", "taskpad"); setNoteRequest({ id, at: Date.now() }); };
 
   // Who is logged in comes from the session cookie, never from the URL (req 0.2).
   useEffect(() => {
@@ -39,7 +45,7 @@ export default function App() {
     setUser(null);
   };
 
-  const { tasks, loading, error, fetchTasks, createTask, updateTask, resetStale, reorder, deleteTask } =
+  const { tasks, loading, error, fetchTasks, createTask, updateTask, resetStale, reorder, deleteTask, replaceTask } =
     useTasks(Boolean(user) && view === "tasks", handleLogout);
   const wide = user && view === "taskpad";
 
@@ -81,12 +87,22 @@ export default function App() {
 
       {wide ? (
         <Suspense fallback={<p className="p-6 text-sm text-gray-600">Loading notes…</p>}>
-          <TaskpadView onUnauthorized={handleLogout} />
+          <TaskpadView onUnauthorized={handleLogout} onOpenTask={openTask} openNoteRequest={noteRequest} />
         </Suspense>
       ) : (
       <main className="max-w-3xl mx-auto px-4 py-6">
         {!user ? (
           <LandingPage />
+        ) : selTask ? (
+          <Suspense fallback={<p className="text-sm text-gray-400">Loading task…</p>}>
+            <TaskDetail
+              taskId={selTask}
+              onBack={() => setSelTask(null)}
+              onChanged={replaceTask}
+              onOpenNote={openNoteFromTask}
+              onUnauthorized={handleLogout}
+            />
+          </Suspense>
         ) : (
           <>
             {error && (
@@ -124,6 +140,7 @@ export default function App() {
                   onResetStale={resetStale}
                   onDelete={deleteTask}
                   onReorder={reorder}
+                  onOpen={openTask}
                 />
               )}
             </section>
@@ -168,6 +185,7 @@ export default function App() {
                   onResetStale={resetStale}
                   onDelete={deleteTask}
                   onReorder={reorder}
+                  onOpen={openTask}
                 />
               )}
             </section>

@@ -18,7 +18,8 @@ Routing:
 - Tasks ("add a task", "what's on my list", "mark X done") -> the task tools (list_tasks, add_task, ...). Never notes.
 - A generic note ("take a note", "note that", "remember this") -> quick_note. It always makes a new note in inbox.
 - Journal -> add_journal, only when Peter says journal, diary or today's entry.
-- Anything else -> the normal note tools, naming the folder (project).
+- Anything else -> the normal note tools, naming the folder (project) by path, e.g. "Work/First Resonance".
+- When you add a task, pass session: a short name for this chat, so Peter sees who added it.
 Task replies include a link to the Tasks page: ${storage.TASKS_URL}`;
 
 const CAPTURE_INSTRUCTIONS = "Capture-only connection: the only tool is quick_note, which adds a new note to Peter's Taskpad inbox.";
@@ -60,7 +61,7 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "list_projects",
-    "List all existing projects (folders notes are organized under).",
+    'List every project (folder) by its path, e.g. "Work/First Resonance". Use these paths as the project argument of the other tools.',
     {},
     async () => {
       try {
@@ -76,8 +77,8 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "create_project",
-    'Create a new project. If omitted, the project is called "default".',
-    { project: z.string().optional().describe("Project name") },
+    'Create a project (folder). Use a path for subfolders, e.g. "Work/First Resonance"; missing parents are created. Up to 5 levels counting the note.',
+    { project: z.string().optional().describe('Project name or path, e.g. "Notes/Lists"') },
     async ({ project }) => {
       try {
         const created = await storage.createProject(project ?? storage.DEFAULT_PROJECT);
@@ -268,6 +269,40 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
     }
   );
 
+  server.tool(
+    "move_note",
+    "Move a note to another project (folder). Both are given by path. The target must exist.",
+    {
+      project: z.string().optional().describe('Current project path, defaults to "default"'),
+      title: z.string().describe("Title of the note"),
+      to_project: z.string().describe('Target project path, e.g. "Personal/Lists"'),
+    },
+    async ({ project, title, to_project }) => {
+      try {
+        const s = await storage.moveNote({ project, title, toProject: to_project });
+        return textResult(`Moved "${s.title}" to "${s.project}".`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "move_project",
+    'Move a project (folder) with everything in it under another project, or to the top level with to: "". Fails past 5 levels. Fixed folders (inbox, journal, ctx, skills) can\'t be moved.',
+    {
+      project: z.string().describe("Project path to move"),
+      to: z.string().describe('New parent project path, or "" for top level'),
+    },
+    async ({ project, to }) => {
+      try {
+        return textResult(`Moved to "${await storage.moveProject(project, to)}".`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
   // ---- Tasks (2.4.1 G1): same list as the Tasks page ----
   const color = z.enum(storage.TASK_COLORS);
   const due = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
@@ -309,6 +344,7 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
       due: due.optional().describe("Due date, YYYY-MM-DD"),
       color: color.optional().describe("gray, green, yellow or red; omit to reuse the last color"),
       detail: z.string().optional().describe("Longer Markdown detail"),
+      session: z.string().optional().describe("Name of this AI chat or session, shown on the task as 'Added by AI · name'"),
     },
     async (args) => {
       try {

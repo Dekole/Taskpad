@@ -71,3 +71,31 @@ test("title line is hidden and written back", () => {
 
   assert.deepEqual(splitTitleLine("2026-12-02", "# 2026-12-02\n"), { body: "", hadTitleLine: true });
 });
+
+import { childFolders, folderPath, moveTargets, subtreeHeight, treeFolders } from "./notes.js";
+
+const F = (id, name, parent_id = null, depth = 1) => ({ id, name, parent_id, depth });
+const tree = [
+  F("w", "Work"), F("in", "inbox"), F("a", "Alpha"),
+  F("fr", "First Resonance", "w", 2), F("q", "Quality", "fr", 3), F("ncr", "NCR", "q", 4),
+  F("h", "_hidden"), F("hk", "kid", "h", 2), F("as", "Sub", "a", 2),
+];
+
+test("tree: hidden folders and their children are dropped; inbox first", () => {
+  const vis = treeFolders(tree);
+  assert.ok(!vis.some((f) => f.id === "h" || f.id === "hk"));
+  assert.deepEqual(childFolders(vis, null).map((f) => f.name), ["inbox", "Alpha", "Work"]);
+  assert.deepEqual(folderPath(vis, "ncr"), ["Work", "First Resonance", "Quality", "NCR"]);
+});
+
+test("move targets respect 5 levels and self", () => {
+  const vis = treeFolders(tree);
+  const notes = { ncr: [{ id: "n1" }] };
+  assert.equal(subtreeHeight(vis, notes, "fr"), 4); // fr, q, ncr, note
+  const t = Object.fromEntries(moveTargets(vis, notes, { kind: "folder", id: "fr", parentId: "w" }).map((x) => [x.id ?? "top", x]));
+  assert.equal(t.top.disabled, false);
+  assert.equal(t.w.why, "already here");
+  assert.equal(t.q.why, "can't move into itself");
+  assert.equal(t.a.disabled, false); // lands exactly at level 5
+  assert.equal(t.as.why, "would go past 5 levels");
+});

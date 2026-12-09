@@ -65,13 +65,46 @@ function normalizeProject(project?: string): string {
   return trimmed ? trimmed : DEFAULT_PROJECT;
 }
 
+// Folders are addressed by path, e.g. "Work/First Resonance" (2.4.1 A4).
+interface FolderRow { id: string; parent_id: string | null; type: string; name: string; depth: number; path?: string }
+
+async function allFolders(): Promise<FolderRow[]> {
+  // The root listing also creates the fixed folders when missing (2.4.1 S1).
+  await apiFetch(`/pad?user_id=${encodeURIComponent(USER_ID as string)}&root_only=true&type=folder`);
+  const rows: FolderRow[] = await apiFetch(`/pad/tree?user_id=${encodeURIComponent(USER_ID as string)}`);
+  const folders = rows.filter((r) => r.type === "folder");
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  for (const f of folders) {
+    const names: string[] = [];
+    for (let cur: FolderRow | undefined = f; cur; cur = cur.parent_id ? byId.get(cur.parent_id) : undefined) names.unshift(cur.name);
+    f.path = names.join("/");
+  }
+  return folders.filter((f) => !f.path!.split("/").some((n) => n.startsWith("_")));
+}
+
+function splitPath(project: string): string[] {
+  return project.split("/").map((p) => p.trim()).filter(Boolean);
+}
+
+function resolvePath(folders: FolderRow[], project: string): FolderRow | null {
+  let parent: string | null = null;
+  let found: FolderRow | null = null;
+  for (const part of splitPath(project)) {
+    found = folders.find((f) => (f.parent_id ?? null) === parent && normalizeForMatch(f.name) === normalizeForMatch(part)) ?? null;
+    if (!found) return null;
+    parent = found.id;
+  }
+  return found;
+}
+
 async function listRootFolders(): Promise<PadEntry[]> {
-  return apiFetch(`/pad?user_id=${encodeURIComponent(USER_ID as string)}&root_only=true&type=folder`);
+  // Every folder, named by its path, so listing and search cover subfolders too.
+  return (await allFolders()).map((f) => ({ id: f.id, parent_id: f.parent_id, type: "folder", name: f.path!, content: "", metadata_json: {} }));
 }
 
 async function findRootFolder(project: string): Promise<PadEntry | null> {
-  const roots = await listRootFolders();
-  return roots.find((r) => normalizeForMatch(r.name) === normalizeForMatch(project)) ?? null;
+  const f = resolvePath(await allFolders(), project);
+  return f ? { id: f.id, parent_id: f.parent_id, type: "folder", name: f.path!, content: "", metadata_json: {} } : null;
 }
 
 async function listNotesIn(folderId: string): Promise<PadEntry[]> {
@@ -89,19 +122,57 @@ function findByTitle(notes: PadEntry[], query: string): PadEntry | undefined {
 }
 
 export async function listProjects(): Promise<string[]> {
-  const roots = await listRootFolders();
-  return roots.map((r) => r.name).sort();
+  const folders = await allFolders();
+  return folders.map((f) => f.path!).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 }
 
+// Creates any missing folders along the path (2.4.1 A4). Returns the full path.
 export async function createProject(project: string): Promise<string> {
-  const name = normalizeProject(project);
-  const existing = await findRootFolder(name);
-  if (existing) return name;
-  await apiFetch(`/pad?user_id=${encodeURIComponent(USER_ID as string)}`, {
-    method: "POST",
-    body: JSON.stringify({ type: "folder", name, parent_id: null }),
+  const parts = splitPath(normalizeProject(project));
+  if (!parts.length) throw new Error("Project name must not be empty.");
+  const folders = await allFolders();
+  let parent: string | null = null;
+  const done: string[] = [];
+  for (const part of parts) {
+    done.push(part);
+    const hit = resolvePath(folders, done.join("/"));
+    if (hit) { parent = hit.id; continue; }
+    const created: PadEntry = await apiFetch(`/pad?user_id=${encodeURIComponent(USER_ID as string)}`, {
+      method: "POST",
+      body: JSON.stringify({ type: "folder", name: part, parent_id: parent }),
+    });
+    folders.push({ id: created.id, parent_id: parent, type: "folder", name: part, depth: done.length, path: done.join("/") });
+    parent = created.id;
+  }
+  return (resolvePath(folders, parts.join("/"))?.path) ?? parts.join("/");
+}
+
+export async function moveNote(params: { project?: string; title: string; toProject: string }): Promise<NoteSummary> {
+  const project = normalizeProject(params.project);
+  const { note } = await findNoteExact(project, params.title);
+  const target = await findRootFolder(params.toProject);
+  if (!target) throw new Error(`Project "${params.toProject}" does not exist. Create it first with create_project.`);
+  await apiFetch(`/pad/${encodeURIComponent(note.id)}/move?user_id=${encodeURIComponent(USER_ID as string)}`, {
+    method: "POST", body: JSON.stringify({ parent_id: target.id }),
   });
-  return name;
+  return { project: target.name, title: note.name, filename: `(id: ${note.id})` };
+}
+
+// to = "" moves the folder to the top level.
+export async function moveProject(project: string, to: string): Promise<string> {
+  const folder = await findRootFolder(project);
+  if (!folder) throw new Error(`Project "${project}" does not exist.`);
+  let parentId: string | null = null;
+  if (to.trim()) {
+    const target = await findRootFolder(to);
+    if (!target) throw new Error(`Project "${to}" does not exist.`);
+    parentId = target.id;
+  }
+  await apiFetch(`/pad/${encodeURIComponent(folder.id)}/move?user_id=${encodeURIComponent(USER_ID as string)}`, {
+    method: "POST", body: JSON.stringify({ parent_id: parentId }),
+  });
+  const leaf = splitPath(folder.name).pop()!;
+  return to.trim() ? `${splitPath(to).join("/")}/${leaf}` : leaf;
 }
 
 export async function saveNote(params: {
@@ -438,13 +509,13 @@ export async function getTask(id: string): Promise<Task> {
   return apiFetch(`/tasks/${encodeURIComponent(id)}?${q()}`);
 }
 
-export async function addTask(p: { title: string; due?: string; color?: string; detail?: string }): Promise<Task> {
+export async function addTask(p: { title: string; due?: string; color?: string; detail?: string; session?: string }): Promise<Task> {
   const title = p.title.trim();
   if (!title) throw new Error("Task title must not be empty.");
   return apiFetch(`/tasks?${q()}`, {
     method: "POST",
     body: JSON.stringify({ title, due_date: p.due ?? "", category: p.color ?? null,
-      notes: p.detail ?? "", added_by: "AI" }),
+      notes: p.detail ?? "", added_by: p.session?.trim() || "AI" }),
   });
 }
 

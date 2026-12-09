@@ -79,5 +79,21 @@ export function useTasks(enabled, onUnauthorized) {
     }));
   };
 
-  return { tasks, loading, error, fetchTasks, createTask, updateTask, resetStale, reorder, deleteTask };
+  // A task changed elsewhere (the detail screen): put the new copy in its section.
+  const replaceTask = (updated) => {
+    setTasks((prev) => {
+      const next = {};
+      for (const s of ["active", "done", "backlog", "expired"]) next[s] = prev[s].filter((t) => t.id !== updated.id);
+      const old = Object.values(prev).flat().find((t) => t.id === updated.id);
+      const list = next[updated.status] || (next[updated.status] = []);
+      if (old && old.status === updated.status) {
+        next[updated.status] = prev[updated.status].map((t) => (t.id === updated.id ? updated : t));
+      } else {
+        list.push(updated);
+      }
+      return next;
+    });
+  };
+
+  return { tasks, loading, error, fetchTasks, createTask, updateTask, resetStale, reorder, deleteTask, replaceTask };
 }

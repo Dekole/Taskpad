@@ -1,9 +1,10 @@
-// Left pane: folders and notes (Requirements_Taskpad section 2).
-// Visual design: Claude Design canvas "Taskpad" (P8YBrAQNSS83SuiJou4HWA), sidebar card.
-import { useState } from "react";
-import { groupByMonth, isDatedFolder } from "../../lib/notes";
+// Left pane: folder tree (up to 5 levels) and notes (2.4.1 A3).
+// Visual design: Claude Design canvas "Taskpad v2.4" (P8YBrAQNSS83SuiJou4HWA), sidebar card.
+import { useEffect, useRef, useState } from "react";
+import { MAX_DEPTH, childFolders, groupByMonth, isDatedFolder, isFixed } from "../../lib/notes";
 
 const focusRing = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2563eb]";
+const INDENT = 14; // px per level
 
 function TrashIcon() {
   return (
@@ -14,10 +15,10 @@ function TrashIcon() {
   );
 }
 
-function NoteRow({ note, current, onOpen, onDelete }) {
+function NoteRow({ note, current, indent, onOpen, onDelete }) {
   const label = note.name || "Untitled";
   return (
-    <li className="group flex items-center gap-0.5">
+    <li className="group flex items-center gap-0.5" style={{ paddingLeft: indent }}>
       <button
         type="button"
         onClick={() => onOpen(note)}
@@ -45,111 +46,204 @@ function NoteRow({ note, current, onOpen, onDelete }) {
   );
 }
 
-function NewFolderInput({ onSubmit, onCancel }) {
-  const [name, setName] = useState("");
+// One-line name input, used for a new folder and for rename.
+function NameInput({ id, initial = "", placeholder, label, indent = 0, onSubmit, onCancel }) {
+  const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const done = useRef(false);
+  const ref = useRef(null);
+  useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
   const submit = async () => {
-    if (!name.trim()) return onCancel();
+    if (done.current) return;
+    if (!name.trim() || name.trim() === initial) { done.current = true; return onCancel(); }
     setBusy(true);
     const ok = await onSubmit(name);
     setBusy(false);
-    if (ok) onCancel();
+    if (ok) { done.current = true; onCancel(); }
   };
   return (
-    <div className="mb-1 flex items-center gap-1 px-1">
+    <div className="mb-1 flex items-center gap-1 px-1" style={{ paddingLeft: indent + 4 }}>
       <span aria-hidden="true" className="pl-1">📁</span>
-      <label htmlFor="tp-new-folder" className="sr-only">New folder name</label>
+      <label htmlFor={id} className="sr-only">{label}</label>
       <input
-        id="tp-new-folder"
-        autoFocus
+        id={id}
+        ref={ref}
         value={name}
         disabled={busy}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") { e.preventDefault(); submit(); }
-          if (e.key === "Escape") { e.preventDefault(); onCancel(); }
+          if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); }
         }}
-        onBlur={() => { if (!name.trim()) onCancel(); }}
-        placeholder="Folder name, then Enter"
+        onBlur={() => { if (!busy) submit(); }}
+        placeholder={placeholder}
         className="min-w-0 flex-1 rounded-md border border-[#2563eb] px-2 py-1 text-[14px] text-[#1f2328] outline-none placeholder:text-[#8b919a]"
       />
     </div>
   );
 }
 
-export function FolderPane({
-  folders, notesByFolder, openFolderId, expanded, currentId, creatingFolder,
-  onFolderClick, onCreate, onOpenNote, onDeleteNote, onStartFolder, onCreateFolder, onCancelFolder,
-}) {
+function FolderMenu({ folder, onAction, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current?.querySelector("button")?.focus();
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [onClose]);
+  const fixed = isFixed(folder);
+  const items = [
+    folder.depth < MAX_DEPTH - 1 && ["subfolder", "New subfolder"],
+    !fixed && ["move", "Move to…"],
+    !fixed && ["rename", "Rename"],
+    !fixed && ["delete", "Delete…"],
+  ].filter(Boolean);
+  return (
+    <div ref={ref} role="menu" aria-label={`Folder actions for ${folder.name}`}
+      onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
+      className="absolute right-1 top-8 z-30 min-w-[160px] rounded-lg border border-[#e6e8eb] bg-white py-1 shadow-[0_6px_20px_rgba(0,0,0,0.12)]">
+      {items.map(([key, label]) => (
+        <button key={key} type="button" role="menuitem"
+          onClick={() => { onClose(); onAction(key, folder); }}
+          className={`block w-full px-3 py-1.5 text-left text-[14px] hover:bg-[#f6f7f9] ${focusRing} ${
+            key === "delete" ? "text-[#b42318]" : "text-[#1f2328]"}`}>
+          {label}
+        </button>
+      ))}
+      {fixed && <p className="px-3 pt-1 pb-1.5 text-[12px] text-[#6b717a]">Fixed folder: can't be moved, renamed or deleted.</p>}
+    </div>
+  );
+}
+
+function FolderNode(props) {
+  const {
+    folder, folders, notesByFolder, openFolderId, expanded, currentId, creatingFolder, renamingId,
+    onFolderClick, onCreate, onOpenNote, onDeleteNote, onCreateFolder, onCancelFolder,
+    onFolderAction, onRename, onCancelRename,
+  } = props;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const notes = notesByFolder[folder.id] || [];
+  const kids = childFolders(folders, folder.id);
+  const open = expanded.has(folder.id);
+  const indent = (folder.depth - 1) * INDENT;
+  const canHoldNotes = folder.depth < MAX_DEPTH;
+  const groups = isDatedFolder(notes) && notes.length > 1 ? groupByMonth(notes) : [{ label: null, notes }];
+  const pinned = !folder.parent_id && folder.name === "inbox";
+
+  if (renamingId === folder.id) {
+    return (
+      <li className="mb-1">
+        <NameInput id={`tp-rename-${folder.id}`} initial={folder.name} label="Folder name" indent={indent}
+          onSubmit={(name) => onRename(folder, name)} onCancel={onCancelRename} />
+      </li>
+    );
+  }
+
+  return (
+    <li className="mb-0.5">
+      <div className={`relative flex items-center gap-1 rounded-md ${folder.id === openFolderId ? "bg-[#f6f7f9]" : ""}`}
+        style={{ paddingLeft: indent }}>
+        <button
+          type="button"
+          onClick={() => onFolderClick(folder)}
+          aria-expanded={open}
+          className={`flex-1 min-w-0 flex items-center gap-2 rounded-md py-[6px] pl-2 pr-1 text-left text-[15px] ${
+            folder.depth === 1 ? "font-semibold" : "font-medium"} text-[#1f2328] ${focusRing}`}
+        >
+          <span aria-hidden="true" className="w-3 text-[11px] text-[#6b717a]">{open ? "▾" : "▸"}</span>
+          <span aria-hidden="true">{pinned ? "📥" : open ? "📂" : "📁"}</span>
+          <span className="flex-1 min-w-0 truncate">{folder.name}</span>
+          {pinned && (
+            <span title="Pinned" className="rounded bg-[#fef3c7] px-[5px] text-[10.5px] font-semibold text-[#92400e]">PINNED</span>
+          )}
+          <span className="text-[12.5px] font-normal text-[#6b717a]">
+            {notes.length}<span className="sr-only"> notes</span>
+          </span>
+        </button>
+        {canHoldNotes && (
+          <button
+            type="button"
+            onClick={() => onCreate(folder)}
+            aria-label={`New note in ${folder.name}`}
+            title={`New note in ${folder.name}`}
+            className={`flex-none flex h-7 w-7 items-center justify-center rounded-md border border-[#d6d9de] bg-white p-0 text-[18px] leading-none text-[#2563eb] hover:border-[#2563eb] hover:bg-[#e8eefc] ${focusRing}`}
+          >
+            +
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setMenuOpen((o) => !o)}
+          aria-label={`Folder actions for ${folder.name}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="More"
+          className={`flex-none mr-1 flex h-7 w-6 items-center justify-center rounded-md text-[16px] leading-none text-[#6b717a] hover:bg-[#eef1f5] ${focusRing}`}
+        >
+          ⋯
+        </button>
+        {menuOpen && <FolderMenu folder={folder} onAction={onFolderAction} onClose={() => setMenuOpen(false)} />}
+      </div>
+
+      {creatingFolder?.parentId === folder.id && (
+        <NameInput id="tp-new-subfolder" placeholder="Subfolder name, then Enter" label="New subfolder name"
+          indent={indent + INDENT} onSubmit={(name) => onCreateFolder(name, folder.id)} onCancel={onCancelFolder} />
+      )}
+
+      {open && (kids.length > 0 || notes.length > 0) && (
+        <div className="pt-0.5 pb-1">
+          {kids.length > 0 && (
+            <ul>
+              {kids.map((kid) => <FolderNode key={kid.id} {...props} folder={kid} />)}
+            </ul>
+          )}
+          {groups.map((group) => (
+            <div key={group.label || "all"}>
+              {group.label && (
+                <div className="pt-2 pb-[3px] pr-2.5 text-[11.5px] font-semibold tracking-[0.5px] text-[#6b717a]"
+                  style={{ paddingLeft: indent + INDENT + 18 }}>
+                  {group.label}
+                </div>
+              )}
+              <ul>
+                {group.notes.map((note) => (
+                  <NoteRow key={note.id} note={note} current={note.id === currentId} indent={indent + INDENT + 18}
+                    onOpen={onOpenNote} onDelete={onDeleteNote} />
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function FolderPane(props) {
+  const { folders, creatingFolder, onStartFolder, onCreateFolder, onCancelFolder } = props;
+  const roots = childFolders(folders, null);
   return (
     <>
       <div className="flex items-center justify-between px-2 pt-1 pb-2">
         <span className="text-[12px] font-semibold tracking-[0.7px] text-[#6b717a]">FOLDERS</span>
         <button
           type="button"
-          onClick={onStartFolder}
+          onClick={() => onStartFolder(null)}
+          title="New top-level folder"
           className={`rounded-md px-1.5 py-0.5 text-[12.5px] font-medium text-[#2563eb] hover:bg-[#e8eefc] ${focusRing}`}
         >
-          + New folder
+          + Folder
         </button>
       </div>
-      {creatingFolder && <NewFolderInput onSubmit={onCreateFolder} onCancel={onCancelFolder} />}
-      {folders.length === 0 && !creatingFolder && (
+      {creatingFolder && creatingFolder.parentId === null && (
+        <NameInput id="tp-new-folder" placeholder="Folder name, then Enter" label="New folder name"
+          onSubmit={(name) => onCreateFolder(name, null)} onCancel={onCancelFolder} />
+      )}
+      {roots.length === 0 && !creatingFolder && (
         <p className="px-2 text-sm text-[#6b717a]">No folders yet.</p>
       )}
       <ul>
-        {folders.map((folder) => {
-          const notes = notesByFolder[folder.id] || [];
-          const open = expanded.has(folder.id);
-          const groups = isDatedFolder(notes) && notes.length > 1 ? groupByMonth(notes) : [{ label: null, notes }];
-          return (
-            <li key={folder.id} className="mb-1">
-              <div className={`flex items-center gap-1 rounded-md ${folder.id === openFolderId ? "bg-[#f6f7f9]" : ""}`}>
-                <button
-                  type="button"
-                  onClick={() => onFolderClick(folder)}
-                  aria-expanded={open}
-                  className={`flex-1 min-w-0 flex items-center gap-2 rounded-md py-[7px] pl-2 pr-1 text-left text-[15px] font-semibold text-[#1f2328] ${focusRing}`}
-                >
-                  <span aria-hidden="true" className="w-3 text-[11px] text-[#6b717a]">{open ? "▾" : "▸"}</span>
-                  <span aria-hidden="true">📁</span>
-                  <span className="flex-1 min-w-0 truncate">{folder.name}</span>
-                  <span className="text-[12.5px] font-normal text-[#6b717a]">
-                    {notes.length}<span className="sr-only"> notes</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onCreate(folder)}
-                  aria-label={`New note in ${folder.name}`}
-                  title={`New note in ${folder.name}`}
-                  className={`flex-none mr-1 flex h-7 w-7 items-center justify-center rounded-md border border-[#d6d9de] bg-white p-0 text-[18px] leading-none text-[#2563eb] hover:border-[#2563eb] hover:bg-[#e8eefc] ${focusRing}`}
-                >
-                  +
-                </button>
-              </div>
-              {open && notes.length > 0 && (
-                <div className="pl-[18px] pt-0.5 pb-1.5">
-                  {groups.map((group) => (
-                    <div key={group.label || "all"}>
-                      {group.label && (
-                        <div className="px-2.5 pt-2 pb-[3px] text-[11.5px] font-semibold tracking-[0.5px] text-[#6b717a]">
-                          {group.label}
-                        </div>
-                      )}
-                      <ul>
-                        {group.notes.map((note) => (
-                          <NoteRow key={note.id} note={note} current={note.id === currentId}
-                            onOpen={onOpenNote} onDelete={onDeleteNote} />
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </li>
-          );
-        })}
+        {roots.map((folder) => <FolderNode key={folder.id} {...props} folder={folder} />)}
       </ul>
     </>
   );

@@ -21,7 +21,8 @@ Map of this Taskpad, for every AI. Read this before your first write.
 - journal: one note per day, titled YYYY-MM-DD. Use add_journal only when Peter says journal, diary or today's entry.
 - ctx: Peter's context (memory) notes, named ctx_{topic}.
 - skills: how-to notes, one per skill, first line "Use when: ...". This README lives here.
-- Other folders: Peter's own notes. Use the normal note tools and name the folder.
+- Other folders: Peter's own notes, up to 5 levels. Use the normal note tools and name the folder by path, e.g. "Work/First Resonance".
+- Adding a task: pass session (a short name for this chat) so Peter sees who added it.
 """
 
 

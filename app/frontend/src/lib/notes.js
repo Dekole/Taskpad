@@ -126,3 +126,80 @@ export function joinTitleLine(name, body, hadTitleLine) {
   if (!hadTitleLine) return body;
   return body ? `# ${name}\n\n${body}` : `# ${name}\n`;
 }
+
+// --- Folder tree (2.4.1 A3) ---
+// folders: every live folder row { id, name, parent_id, depth }.
+
+export const MAX_DEPTH = 5;
+export const FIXED_FOLDERS = ["inbox", "journal", "ctx", "skills"];
+
+export const isFixed = (f) => !f.parent_id && FIXED_FOLDERS.includes(f.name);
+
+// Hidden "_" folders (2.2) and everything under them are left out.
+export function treeFolders(folders) {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const hidden = (f) => {
+    for (let cur = f; cur; cur = byId.get(cur.parent_id)) if (cur.name.startsWith("_")) return true;
+    return false;
+  };
+  return folders.filter((f) => !hidden(f));
+}
+
+// Children of a folder (null = top level). Top level: inbox first, then A-Z.
+export function childFolders(folders, parentId) {
+  return folders
+    .filter((f) => (f.parent_id || null) === (parentId || null))
+    .sort((a, b) => {
+      if (!parentId) {
+        if (a.name === "inbox") return -1;
+        if (b.name === "inbox") return 1;
+      }
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    });
+}
+
+export function folderPath(folders, id) {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const names = [];
+  for (let cur = byId.get(id); cur; cur = byId.get(cur.parent_id)) names.unshift(cur.name);
+  return names;
+}
+
+export function subtreeIds(folders, id) {
+  const out = [id];
+  for (let i = 0; i < out.length; i++) {
+    for (const f of folders) if (f.parent_id === out[i]) out.push(f.id);
+  }
+  return out;
+}
+
+// Levels a folder occupies, counting itself and the notes at the bottom (1 = empty folder).
+export function subtreeHeight(folders, notesByFolder, id) {
+  const kids = folders.filter((f) => f.parent_id === id);
+  const self = (notesByFolder[id] || []).length ? 2 : 1;
+  return Math.max(self, ...kids.map((k) => 1 + subtreeHeight(folders, notesByFolder, k.id)));
+}
+
+// Where an item can move. item: { kind: "note" | "folder", id, parentId }.
+// Returns [{ id (null = top level), name, depth, disabled, why }] in tree order.
+export function moveTargets(folders, notesByFolder, item) {
+  const out = [];
+  const inside = item.kind === "folder" ? new Set(subtreeIds(folders, item.id)) : new Set();
+  const height = item.kind === "folder" ? subtreeHeight(folders, notesByFolder, item.id) : 1;
+  if (item.kind === "folder") {
+    out.push({ id: null, name: "Top level", depth: 0,
+      disabled: !item.parentId, why: !item.parentId ? "already here" : "" });
+  }
+  const walk = (parentId) => {
+    for (const f of childFolders(folders, parentId)) {
+      let why = "";
+      if (inside.has(f.id)) why = "can't move into itself";
+      else if ((f.id || null) === (item.parentId || null)) why = "already here";
+      else if (f.depth + height > MAX_DEPTH) why = `would go past ${MAX_DEPTH} levels`;
+      out.push({ id: f.id, name: f.name, depth: f.depth, disabled: Boolean(why), why });
+      walk(f.id);
+    }
+  };
+  walk(null);
+  return out;
+}

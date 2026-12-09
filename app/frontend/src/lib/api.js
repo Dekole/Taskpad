@@ -32,6 +32,8 @@ export const api = {
       body: JSON.stringify({ status, ordered_ids: orderedIds }),
     }),
   deleteTask: (taskId) => request(`/api/tasks/${taskId}`, { method: "DELETE" }),
+  getTask: (taskId) => request(`/api/tasks/${taskId}`),
+  linkedTasks: (noteId) => request(`/api/tasks/linked/${encodeURIComponent(noteId)}`),
 };
 
 // Notes ("pad") API for the Taskpad page (Requirements_Taskpad 6.1).
@@ -40,11 +42,18 @@ export const padApi = {
   listNotes: (folderId) =>
     request(`/api/pad?parent_id=${encodeURIComponent(folderId)}&type=note`),
   getNote: (id) => request(`/api/pad/${id}`),
-  createFolder: (name) =>
+  // Every live folder and note, no content (2.4.1 A3): the tree.
+  outline: () => request("/api/pad/tree"),
+  createFolder: (name, parentId = null) =>
     request("/api/pad", {
       method: "POST",
-      body: JSON.stringify({ type: "folder", name, parent_id: null }),
+      body: JSON.stringify({ type: "folder", name, parent_id: parentId }),
     }),
+  rename: (id, name) => request(`/api/pad/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  move: (id, parentId) =>
+    request(`/api/pad/${id}/move`, { method: "POST", body: JSON.stringify({ parent_id: parentId }) }),
+  deleteFolder: (id) => request(`/api/pad/${id}`, { method: "DELETE" }),
+  search: (q) => request(`/api/pad/search?q=${encodeURIComponent(q)}`),
   createNote: (folderId, name, content) =>
     request("/api/pad", {
       method: "POST",
