@@ -25,6 +25,7 @@ services:
       context: ./app/frontend
       args:
         VITE_API_URL: https://taskpad.duckdns.org
+        GIT_SHA: ${GIT_SHA:-}
     restart: unless-stopped
 
   # MCP server. Deliberately NOT env_file: .env - that would inject

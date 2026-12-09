@@ -1,5 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { createRequire } from "node:module";
+
+// Single source: mcp/package.json "version" (kept equal to app/frontend/package.json).
+const VERSION: string = createRequire(import.meta.url)("../package.json").version;
 import * as storage from "./api-client.js";
 
 function textResult(text: string) {
@@ -52,11 +56,11 @@ function registerQuickNote(server: McpServer) {
 
 export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
   if (opts.captureOnly) {
-    const capture = new McpServer({ name: "taskpad-mcp", version: "1.2.0" }, { instructions: CAPTURE_INSTRUCTIONS });
+    const capture = new McpServer({ name: "taskpad-mcp", version: VERSION }, { instructions: CAPTURE_INSTRUCTIONS });
     registerQuickNote(capture);
     return capture;
   }
-  const server = new McpServer({ name: "taskpad-mcp", version: "1.2.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "taskpad-mcp", version: VERSION }, { instructions: INSTRUCTIONS });
   registerQuickNote(server);
 
   server.tool(

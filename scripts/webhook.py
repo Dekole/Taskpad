@@ -31,7 +31,7 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
 
         log.info("Deploy triggered")
         subprocess.Popen(
-            ["bash", "-c", "git pull origin main && docker compose up --build -d"],
+            ["bash", "-c", "git pull origin main && GIT_SHA=$(git rev-parse --short HEAD) docker compose up --build -d"],
             cwd=PROJECT_DIR
         )
 

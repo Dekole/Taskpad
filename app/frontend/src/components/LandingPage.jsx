@@ -3,7 +3,7 @@ import { API_BASE } from "../lib/utils";
 
 const GITHUB_URL = "https://github.com/Dekole/Taskpad";
 // Set from app/frontend/package.json "version" at build time (vite.config.js).
-const APP_VERSION = __APP_VERSION__.replace(/\.0$/, "");
+const APP_VERSION = __APP_VERSION__;
 const LINKEDIN_URL = "https://www.linkedin.com/in/peter-chen-5832a721/";
 
 const features = [

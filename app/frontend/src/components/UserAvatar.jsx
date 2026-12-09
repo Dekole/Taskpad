@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect } from "react";
-import { LogOut, User, Upload, ChevronDown } from "lucide-react";
+import { LogOut, User, Upload, ChevronDown, Info } from "lucide-react";
 import { API_BASE } from "../lib/utils";
+import { AboutDialog, APP } from "./AboutDialog";
 
 export function UserAvatar({ user, onLogout, onImport }) {
   const [open, setOpen] = useState(false);
+  const [about, setAbout] = useState(false);
   const ref = useRef(null);
 
   useEffect(() => {
@@ -40,7 +42,7 @@ export function UserAvatar({ user, onLogout, onImport }) {
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-1 w-48 bg-white border border-gray-100 rounded-lg shadow-lg py-1 z-50">
+        <div className="absolute right-0 mt-1 w-56 bg-white border border-gray-100 rounded-lg shadow-lg py-1 z-50">
           <div className="px-3 py-2 border-b border-gray-100">
             <p className="text-xs font-medium text-gray-700 truncate">{user.name}</p>
             <p className="text-xs text-gray-400 truncate">{user.email}</p>
@@ -53,6 +55,13 @@ export function UserAvatar({ user, onLogout, onImport }) {
             Import CSV
           </button>
           <button
+            onClick={() => { setOpen(false); setAbout(true); }}
+            className="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 transition-colors"
+          >
+            <Info size={14} />
+            About · Taskpad v{APP.version}
+          </button>
+          <button
             onClick={() => { setOpen(false); onLogout(); }}
             className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-500 hover:bg-red-50 transition-colors"
           >
@@ -61,6 +70,7 @@ export function UserAvatar({ user, onLogout, onImport }) {
           </button>
         </div>
       )}
+      {about && <AboutDialog user={user} onClose={() => setAbout(false)} />}
     </div>
   );
 }

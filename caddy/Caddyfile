@@ -31,6 +31,10 @@ taskpad.duckdns.org {
         reverse_proxy taskpad-mcp:3000
     }
 
+    handle /.well-known/oauth-protected-resource* {
+        reverse_proxy taskpad-mcp:3000
+    }
+
     handle /mcp {
         reverse_proxy taskpad-mcp:3000
     }

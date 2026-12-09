@@ -1,0 +1,28 @@
+name: Version check
+
+# Every PR into main must raise the app version, and the page and MCP must match.
+# Version = requirement version (e.g. 2.4.2). Build number and date are added
+# automatically at build time (see app/frontend/vite.config.js).
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check versions
+        run: |
+          web=$(jq -r .version app/frontend/package.json)
+          mcp=$(jq -r .version mcp/package.json)
+          main=$(git show origin/main:app/frontend/package.json | jq -r .version)
+          echo "page $web · mcp $mcp · main $main"
+          if [ "$web" != "$mcp" ]; then
+            echo "::error::app/frontend/package.json ($web) and mcp/package.json ($mcp) must have the same version"; exit 1
+          fi
+          if [ "$web" = "$main" ]; then
+            echo "::error::Version $web is unchanged from main. Bump \"version\" in app/frontend/package.json and mcp/package.json"; exit 1
+          fi
