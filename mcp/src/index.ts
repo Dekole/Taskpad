@@ -27,6 +27,21 @@ app.get("/healthz", (_req, res) => {
 });
 
 app.get("/.well-known/oauth-authorization-server", oauthMetadataHandler);
+
+// RFC 9728: tells clients (claude.ai) which sign-in server protects /mcp.
+const BASE_URL = (process.env.PUBLIC_BASE_URL ?? "").replace(/\/$/, "");
+const RESOURCE_METADATA_URL = `${BASE_URL}/.well-known/oauth-protected-resource`;
+const protectedResource = (_req: Request, res: Response) => {
+  res.json({ resource: `${BASE_URL}/mcp`, authorization_servers: [BASE_URL], bearer_methods_supported: ["header"] });
+};
+app.get("/.well-known/oauth-protected-resource", protectedResource);
+app.get("/.well-known/oauth-protected-resource/mcp", protectedResource);
+
+// MCP spec: an unknown or expired session ID gets 404, so the client starts a new
+// session by itself. Sessions live in memory and are lost on every deploy.
+function sessionNotFound(res: Response) {
+  res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found; start a new session" }, id: null });
+}
 app.use("/mcp/oauth", createOAuthRouter());
 
 function requireAuth(req: Request, res: Response, next: NextFunction) {
@@ -51,6 +66,7 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
     next();
     return;
   }
+  if (BASE_URL) res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${RESOURCE_METADATA_URL}"`);
   res.status(401).json({ error: "Unauthorized" });
 }
 
@@ -101,6 +117,9 @@ app.post("/mcp", requireAuth, async (req: Request, res: Response) => {
       };
       const server = createServer({ captureOnly: mode === "capture" });
       await server.connect(transport);
+    } else if (sessionId) {
+      sessionNotFound(res);
+      return;
     } else {
       res.status(400).json({ error: "Bad Request: no valid session ID provided" });
       return;
@@ -119,7 +138,8 @@ async function handleSessionRequest(req: Request, res: Response) {
   const sessionId = req.header("mcp-session-id");
   const session = sessionId ? sessions.get(sessionId) : undefined;
   if (!session) {
-    res.status(400).json({ error: "Invalid or missing session ID" });
+    if (sessionId) sessionNotFound(res);
+    else res.status(400).json({ error: "Missing session ID" });
     return;
   }
   if (session.mode !== (res.locals.mode === "capture" ? "capture" : "full")) {
