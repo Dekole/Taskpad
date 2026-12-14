@@ -99,3 +99,16 @@ test("move targets respect 5 levels and self", () => {
   assert.equal(t.a.disabled, false); // lands exactly at level 5
   assert.equal(t.as.why, "would go past 5 levels");
 });
+
+import { isFixed } from "./notes.js";
+
+test("2.4.3 F1: inbox/filed is fixed, other 'filed' folders are not", () => {
+  const folders = [
+    { id: "i", name: "inbox", parent_id: null }, { id: "w", name: "Work", parent_id: null },
+    { id: "f", name: "filed", parent_id: "i" }, { id: "g", name: "filed", parent_id: "w" },
+  ];
+  assert.equal(isFixed(folders[0], folders), true);
+  assert.equal(isFixed(folders[2], folders), true);
+  assert.equal(isFixed(folders[3], folders), false);
+  assert.equal(isFixed(folders[1], folders), false);
+});

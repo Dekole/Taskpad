@@ -415,29 +415,68 @@ export async function quickNote(text: string): Promise<NoteSummary> {
   return { folder: INBOX, title: name, filename: `(id: ${created.id})` };
 }
 
-function entry(text: string): string {
+function entry(text: string, at: string): string {
   const lines = text.trim().split("\n");
-  return `- ${stamp()}\n\t- ${lines.join("\n\t  ")}`;
+  return `- ${at}\n\t- ${lines.join("\n\t  ")}`;
 }
 
-// Append a stamped entry to today's journal note, creating it if missing (2.4.1 Q5).
-export async function addJournal(text: string): Promise<NoteSummary> {
+// "20261205 9:41 AM" -> sortable key "202612050941" and date "2026-12-05" (2.4.3 T3).
+const STAMP_RE = /^(\d{4})(\d{2})(\d{2}) (\d{1,2}):(\d{2}) (AM|PM)$/i;
+
+export function parseStamp(at: string): { stamp: string; date: string; key: string } | null {
+  const m = STAMP_RE.exec(at.trim());
+  if (!m) return null;
+  const [, y, mo, d, h, mi, ap] = m;
+  const hour = Number(h), minute = Number(mi), month = Number(mo), day = Number(d);
+  if (hour < 1 || hour > 12 || minute > 59 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const h24 = (hour % 12) + (ap.toUpperCase() === "PM" ? 12 : 0);
+  return {
+    stamp: `${y}${mo}${d} ${hour}:${mi} ${ap.toUpperCase()}`,
+    date: `${y}-${mo}-${d}`,
+    key: `${y}${mo}${d}${String(h24).padStart(2, "0")}${mi}`,
+  };
+}
+
+// Put a journal entry in time order among the note's entries ("- {stamp}" lines).
+export function insertEntry(content: string, block: string, key: string): string {
+  const lines = content.replace(/\s+$/, "").split("\n");
+  const at = lines.findIndex((l) => {
+    const m = /^- (.+)$/.exec(l);
+    const p = m ? parseStamp(m[1]) : null;
+    return p !== null && p.key > key;
+  });
+  if (at === -1) return `${lines.join("\n")}\n${block}\n`;
+  lines.splice(at, 0, ...block.split("\n"));
+  return `${lines.join("\n")}\n`;
+}
+
+// Add a stamped entry to a journal note, creating it if missing (2.4.1 Q5).
+// at = the quick note's stamp: the entry goes to that date's note, in time order (2.4.3 T3).
+export async function addJournal(text: string, at?: string): Promise<NoteSummary> {
   if (!text.trim()) throw new Error("Journal text must not be empty.");
+  let when = { stamp: stamp(), date: pacificDate(), key: "" };
+  if (at !== undefined && at.trim()) {
+    const p = parseStamp(at);
+    if (!p) throw new Error(`at must look like "20261205 9:41 AM", got "${at}".`);
+    when = p;
+  }
   const dir = await folderOrCreate("journal");
-  const today = pacificDate();
+  const day = when.date;
   const notes = await listNotesIn(dir.id);
-  const note = notes.find((n) => n.name === today) ?? notes.find((n) => n.name.startsWith(today));
+  const note = notes.find((n) => n.name === day) ?? notes.find((n) => n.name.startsWith(day));
+  const block = entry(text, when.stamp);
   if (!note) {
     const created: PadEntry = await apiFetch(`/pad?${q()}`, {
       method: "POST",
-      body: JSON.stringify({ type: "note", name: today, parent_id: dir.id,
-        content: `# ${today}\n\n${entry(text)}\n` }),
+      body: JSON.stringify({ type: "note", name: day, parent_id: dir.id,
+        content: `# ${day}\n\n${block}\n` }),
     });
-    return { folder: "journal", title: today, filename: `(id: ${created.id})` };
+    return { folder: "journal", title: day, filename: `(id: ${created.id})` };
   }
-  const current = (note.content ?? "").replace(/\s+$/, "");
+  const current = note.content ?? "";
+  const content = when.key ? insertEntry(current, block, when.key) : `${current.replace(/\s+$/, "")}\n${block}\n`;
   await apiFetch(`/pad/${encodeURIComponent(note.id)}?${q()}`, {
-    method: "PATCH", body: JSON.stringify({ content: `${current}\n${entry(text)}\n` }),
+    method: "PATCH", body: JSON.stringify({ content }),
   });
   return { folder: "journal", title: note.name, filename: `(id: ${note.id})` };
 }
@@ -493,7 +532,7 @@ export async function deleteFolder(folder: string, confirm: boolean): Promise<st
 
 export interface Task {
   id: string; title: string; category: string; due_date: string; status: string;
-  order: number; notes: string; added_by: string | null; linked_note_ids: string[];
+  order: number; details: string; added_by: string | null; linked_note_ids: string[];
 }
 
 export const TASK_STATUSES = ["active", "done", "backlog", "expired"] as const;
@@ -509,22 +548,33 @@ export async function getTask(id: string): Promise<Task> {
   return apiFetch(`/tasks/${encodeURIComponent(id)}?${q()}`);
 }
 
-export async function addTask(p: { title: string; due?: string; color?: string; detail?: string; session?: string }): Promise<Task> {
+// A note path such as "Health/Weight": folder "Health", note "Weight" (2.4.3 T2).
+export async function resolveNotePath(path: string): Promise<{ id: string; path: string }> {
+  const parts = splitPath(path);
+  if (parts.length < 2) throw new Error(`link must be "{folder}/{note}", e.g. "Health/Weight"; got "${path}".`);
+  const title = parts.pop()!;
+  const { dir, note } = await findNoteExact(parts.join("/"), title);
+  return { id: note.id, path: `${dir.name}/${note.name}` };
+}
+
+export async function addTask(p: { title: string; due?: string; color?: string; details?: string; session?: string; link?: string }): Promise<Task> {
   const title = p.title.trim();
   if (!title) throw new Error("Task title must not be empty.");
+  // Resolve the link first: an unknown note means no task is created.
+  const linked = p.link?.trim() ? [(await resolveNotePath(p.link)).id] : [];
   return apiFetch(`/tasks?${q()}`, {
     method: "POST",
     body: JSON.stringify({ title, due_date: p.due ?? "", category: p.color ?? null,
-      notes: p.detail ?? "", added_by: p.session?.trim() || "AI" }),
+      details: p.details ?? "", added_by: p.session?.trim() || "AI", linked_note_ids: linked }),
   });
 }
 
-export async function updateTask(id: string, p: { title?: string; due?: string; color?: string; detail?: string; status?: string }): Promise<Task> {
+export async function updateTask(id: string, p: { title?: string; due?: string; color?: string; details?: string; status?: string }): Promise<Task> {
   const body: Record<string, unknown> = {};
   if (p.title !== undefined) body.title = p.title;
   if (p.due !== undefined) body.due_date = p.due;
   if (p.color !== undefined) body.category = p.color;
-  if (p.detail !== undefined) body.notes = p.detail;
+  if (p.details !== undefined) body.details = p.details;
   if (p.status !== undefined) body.status = p.status;
   if (!Object.keys(body).length) throw new Error("Nothing to change.");
   return apiFetch(`/tasks/${encodeURIComponent(id)}?${q()}`, { method: "PATCH", body: JSON.stringify(body) });

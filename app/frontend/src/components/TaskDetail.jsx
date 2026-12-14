@@ -1,5 +1,5 @@
 // A task on its own screen (2.4.1 G2-G4). Design: canvas "Taskpad v2.4", task detail.
-// Title, due date, color, who added it, linked notes, and a Markdown area that autosaves.
+// Title, due date, color, who added it, linked notes, and a Markdown details area that autosaves.
 import { useEffect, useRef, useState } from "react";
 import { api, padApi } from "../lib/api";
 import { CategoryPicker } from "./CategoryDot";
@@ -47,7 +47,7 @@ export function TaskDetail({ taskId, onBack, onChanged, onOpenNote, onUnauthoriz
     try {
       setStatus("Saving…");
       const updated = await api.updateTask(taskId, body);
-      setTask((t) => ({ ...updated, notes: pending.current ?? updated.notes ?? t?.notes }));
+      setTask((t) => ({ ...updated, details: pending.current ?? updated.details ?? t?.details }));
       onChanged?.(updated);
       setStatus("Saved");
     } catch (e) {
@@ -56,21 +56,21 @@ export function TaskDetail({ taskId, onBack, onChanged, onOpenNote, onUnauthoriz
     }
   };
 
-  const flushNotes = async () => {
+  const flushDetails = async () => {
     clearTimeout(timer.current);
     if (pending.current === null) return;
-    const notes = pending.current;
+    const details = pending.current;
     pending.current = null;
-    await patch({ notes });
+    await patch({ details });
   };
 
-  useEffect(() => () => { clearTimeout(timer.current); if (pending.current !== null) api.updateTask(taskId, { notes: pending.current }).catch(() => {}); }, [taskId]);
+  useEffect(() => () => { clearTimeout(timer.current); if (pending.current !== null) api.updateTask(taskId, { details: pending.current }).catch(() => {}); }, [taskId]);
 
-  const onNotes = (notes) => {
-    pending.current = notes;
+  const onDetails = (details) => {
+    pending.current = details;
     setStatus("Unsaved changes…");
     clearTimeout(timer.current);
-    timer.current = setTimeout(flushNotes, AUTOSAVE_MS);
+    timer.current = setTimeout(flushDetails, AUTOSAVE_MS);
   };
 
   // Search notes to link (2.4.1 G3).
@@ -95,7 +95,7 @@ export function TaskDetail({ taskId, onBack, onChanged, onOpenNote, onUnauthoriz
   };
   const unlink = (id) => patch({ linked_note_ids: (task.linked_note_ids || []).filter((x) => x !== id) });
 
-  const back = async () => { await flushNotes(); onBack(); };
+  const back = async () => { await flushDetails(); onBack(); };
 
   if (error && !task) return <p className="text-sm text-[#b42318]">Couldn&apos;t load the task: {error}</p>;
   if (!task) return <p className="text-sm text-[#6b717a]">Loading task…</p>;
@@ -151,7 +151,7 @@ export function TaskDetail({ taskId, onBack, onChanged, onOpenNote, onUnauthoriz
         <div className="flex flex-wrap items-center gap-2">
           {(task.linked_note_ids || []).map((id) => (
             <span key={id} className="inline-flex items-center gap-1 rounded-full border border-[#e6e8eb] bg-[#f6f7f9] py-0.5 pl-2.5 pr-1 text-[13.5px]">
-              <button type="button" onClick={async () => { await flushNotes(); onOpenNote(id); }}
+              <button type="button" onClick={async () => { await flushDetails(); onOpenNote(id); }}
                 disabled={noteTitles[id] === null}
                 className={`hover:underline disabled:no-underline disabled:text-[#8b919a] ${ring}`}>
                 📄 {noteTitles[id] === null ? "(deleted note)" : noteTitles[id] || "…"}
@@ -189,9 +189,9 @@ export function TaskDetail({ taskId, onBack, onChanged, onOpenNote, onUnauthoriz
       </div>
 
       <div className="mt-5">
-        <div className="mb-1 text-[12px] font-semibold tracking-[0.7px] text-[#6b717a]">NOTES</div>
+        <div className="mb-1 text-[12px] font-semibold tracking-[0.7px] text-[#6b717a]">DETAILS</div>
         <div className="rounded-md border border-[#f0f1f3] px-2 pt-1">
-          <MarkdownEditor docKey={task.id} value={task.notes || ""} onChange={onNotes} onSave={flushNotes} />
+          <MarkdownEditor docKey={task.id} value={task.details || ""} onChange={onDetails} onSave={flushDetails} />
         </div>
         <p className="mt-1.5 text-[12.5px] text-[#6b717a]">Markdown, formatted as you type, like the notes editor. Autosaves.</p>
       </div>

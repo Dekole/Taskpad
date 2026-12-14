@@ -1,5 +1,9 @@
 """2.4.1: nested folders, folder delete, outline, fixed folders, task API, sticky color."""
 from conftest import OTHER, SERVICE, USER
+from fastapi.testclient import TestClient
+
+from app.auth.session import SESSION_COOKIE, make_token
+from main import app
 
 
 def mk(client, type, name, parent=None, content=""):
@@ -108,18 +112,18 @@ def test_outline_has_everything_without_content(browser):
 def test_tasks_accept_service_token_not_bare_user_id(anon):
     assert anon.get(f"/api/tasks?user_id={USER}").status_code == 401
     r = anon.post(f"/api/tasks?user_id={USER}", headers=SERVICE, json={
-        "title": "renew passport", "due_date": "2026-12-11", "notes": "photo first",
+        "title": "renew passport", "due_date": "2026-12-11", "details": "photo first",
         "added_by": "Claude", "linked_note_ids": ["n-1"]})
     assert r.status_code == 200
     t = r.json()
-    assert (t["notes"], t["added_by"], t["linked_note_ids"]) == ("photo first", "Claude", ["n-1"])
+    assert (t["details"], t["added_by"], t["linked_note_ids"]) == ("photo first", "Claude", ["n-1"])
     active = anon.get(f"/api/tasks?user_id={USER}", headers=SERVICE).json()["active"]
     assert any(x["id"] == t["id"] for x in active)
     linked = anon.get(f"/api/tasks/linked/n-1?user_id={USER}", headers=SERVICE).json()
     assert [x["id"] for x in linked] == [t["id"]]
     r = anon.patch(f"/api/tasks/{t['id']}?user_id={USER}", headers=SERVICE,
-                   json={"status": "done", "notes": "done at 9"})
-    assert r.json()["status"] == "done" and r.json()["notes"] == "done at 9"
+                   json={"status": "done", "details": "done at 9"})
+    assert r.json()["status"] == "done" and r.json()["details"] == "done at 9"
     # other user can't see it
     assert anon.get(f"/api/tasks/linked/n-1?user_id={OTHER}", headers=SERVICE).json() == []
 
@@ -127,7 +131,9 @@ def test_tasks_accept_service_token_not_bare_user_id(anon):
 def test_sticky_color_and_get_task(anon):
     q = f"?user_id={OTHER}"
     assert anon.get(f"/api/tasks/last-color{q}", headers=SERVICE).json()["color"] == "gray"
-    anon.post(f"/api/tasks{q}", headers=SERVICE, json={"title": "a", "category": "red"})
+    page = TestClient(app)
+    page.cookies.set(SESSION_COOKIE, make_token(OTHER, 3600))
+    page.post("/api/tasks", json={"title": "a", "category": "red"})  # page-made: remembered
     assert anon.get(f"/api/tasks/last-color{q}", headers=SERVICE).json()["color"] == "red"
     t = anon.post(f"/api/tasks{q}", headers=SERVICE, json={"title": "b"}).json()
     assert t["category"] == "red"  # no color given = last used

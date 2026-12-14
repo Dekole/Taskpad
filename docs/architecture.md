@@ -123,7 +123,7 @@ Postgres 16, user/database `taskapp`, volume `taskpad_postgres_data`.
 | Table | Contents |
 |---|---|
 | `users` | id = Google `sub`, email, name |
-| `tasks` | title, category, due_date, status, task_order, last_modified |
+| `tasks` | title, category, due_date, status, task_order, last_modified, details (was `notes` before 2.4.3), added_by, linked_note_ids |
 | `pad` | hierarchical notes — `type` ∈ folder/note/person/journal, `parent_id`, `metadata_json` (JSONB), max 5 levels deep |
 
 Baseline as of 2026-09-20: 37 notes, 5 folders, 39 tasks, 1 user, 7 registered OAuth clients.
