@@ -34,7 +34,7 @@ def _serialize(task: Task) -> dict:
         "last_modified": task.last_modified or "",
         "never_stale": task.never_stale,
         "days_stale": _days_stale(task.last_modified),
-        "notes": task.notes or "",
+        "details": task.details or "",
         "added_by": task.added_by,
         "linked_note_ids": list(task.linked_note_ids or []),
     }
@@ -62,12 +62,13 @@ def get_all_tasks(db: Session, user_id: str) -> dict:
 
 
 def create_task(db: Session, user_id: str, title: str, category: str | None = None, due_date: str = "",
-                notes: str = "", added_by: str | None = None,
-                linked_note_ids: list[str] | None = None) -> dict:
+                details: str = "", added_by: str | None = None,
+                linked_note_ids: list[str] | None = None, remember_color: bool = True) -> dict:
     # Sticky color (2.4.1 G5): no color given = the last one used; a given one is remembered.
+    # 2.4.3 T1: only page-made tasks (remember_color) change it; MCP tasks just use it.
     user = db.get(User, user_id)
     if category in VALID_CATEGORIES:
-        if user is not None:
+        if user is not None and remember_color:
             user.last_task_color = category
     else:
         category = (user.last_task_color if user is not None else None) or "gray"
@@ -84,7 +85,7 @@ def create_task(db: Session, user_id: str, title: str, category: str | None = No
         task_order=new_order,
         last_modified=_now_str(),
         never_stale=False,
-        notes=notes,
+        details=details,
         added_by=added_by,
         linked_note_ids=list(linked_note_ids or []),
     )
@@ -119,8 +120,8 @@ def update_task(db: Session, user_id: str, task_id: str, updates: dict) -> dict 
         task.status = updates["status"]
     if "never_stale" in updates:
         task.never_stale = updates["never_stale"]
-    if "notes" in updates:
-        task.notes = updates["notes"]
+    if "details" in updates:
+        task.details = updates["details"]
     if "linked_note_ids" in updates:
         task.linked_note_ids = list(updates["linked_note_ids"])
     task.last_modified = _now_str()

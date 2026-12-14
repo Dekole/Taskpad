@@ -86,7 +86,10 @@ Each array is sorted by `order` ascending.
   "order":         0,
   "last_modified": "2026-06-08T10:00:00Z",
   "never_stale":   false,
-  "days_stale":    2
+  "days_stale":    2,
+  "details":       "Markdown text",
+  "added_by":      null,
+  "linked_note_ids": []
 }
 ```
 
@@ -101,6 +104,9 @@ Each array is sorted by `order` ascending.
 | `last_modified` | string | ISO 8601 UTC timestamp or `""` |
 | `never_stale` | boolean | If true, task never auto-expires |
 | `days_stale` | integer | Computed: days since `last_modified` |
+| `details` | string | Markdown shown under DETAILS on the task screen (was `notes` before 2.4.3) |
+| `added_by` | string or null | `null` = added on the page; otherwise the AI session name |
+| `linked_note_ids` | string[] | Pad note ids linked to the task |
 
 **Errors:** `401` without a valid session.
 
@@ -124,6 +130,11 @@ Creates a new task in `active` status.
 | `title` | Yes | — |
 | `category` | No | `"gray"` |
 | `due_date` | No | `""` |
+| `details` | No | `""` |
+| `added_by` | No | `null` |
+| `linked_note_ids` | No | `[]` |
+
+Unknown fields (e.g. the old `notes`) are rejected with `422`. A `category` sent from the page becomes the sticky color; one sent with the MCP's `X-Service-Token` does not (2.4.3 T1).
 
 **Response:** Task object (201 implied, returns 200)
 
@@ -144,7 +155,9 @@ Updates one or more fields on an existing task. Only fields included in the body
   "category":   "red",
   "due_date":   "2026-06-30",
   "status":     "done",
-  "never_stale": true
+  "never_stale": true,
+  "details":    "Markdown text",
+  "linked_note_ids": ["note-id"]
 }
 ```
 

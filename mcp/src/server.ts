@@ -227,11 +227,14 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "add_journal",
-    "Add a time-stamped entry to today's journal note (Pacific date, title YYYY-MM-DD); creates the note if missing. Use ONLY when Peter says journal, diary or today's entry; a generic note goes to quick_note.",
-    { text: z.string().describe("The journal entry") },
-    async ({ text }) => {
+    "Add a time-stamped entry to today's journal note (Pacific date, title YYYY-MM-DD); creates the note if missing. Use ONLY when Peter says journal, diary or today's entry; a generic note goes to quick_note. Filing an older quick note: pass at = its stamp; the entry goes to that date's note, in time order.",
+    {
+      text: z.string().describe("The journal entry"),
+      at: z.string().optional().describe('When it happened, "YYYYMMDD h:mm AM" (Pacific), e.g. a quick note\'s title "20261205 9:41 AM"; omit for now'),
+    },
+    async ({ text, at }) => {
       try {
-        const s = await storage.addJournal(text);
+        const s = await storage.addJournal(text, at);
         return textResult(`Added to journal "${s.title}" ${s.filename}.`);
       } catch (err) {
         return errorResult(err);
@@ -328,12 +331,13 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "get_task",
-    "Get one task by id, including its detail text (Markdown).",
+    "Get one task by id, including its details (Markdown).",
     { id: z.string().describe("Task id (from list_tasks)") },
     async ({ id }) => {
       try {
         const t = await storage.getTask(id);
-        return textResult(`${taskText(t, "Task")}\n\n${t.notes || "(no detail)"}`);
+        const links = t.linked_note_ids?.length ? `\nLinked notes: ${t.linked_note_ids.length}` : "";
+        return textResult(`${taskText(t, "Task")}${links}\n\nDetails:\n${t.details || "(none)"}`);
       } catch (err) {
         return errorResult(err);
       }
@@ -342,13 +346,14 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "add_task",
-    "Add a task to the Tasks page. Convert dates like 'Friday' to YYYY-MM-DD. With no color, the last color Peter used is kept.",
+    "Add a task to the Tasks page. Convert dates like 'Friday' to YYYY-MM-DD. With no color, the last color Peter used on the page is used (AI tasks never change it).",
     {
       title: z.string().describe("Short task title"),
       due: due.optional().describe("Due date, YYYY-MM-DD"),
       color: color.optional().describe("gray, green, yellow or red; omit to reuse the last color"),
-      detail: z.string().optional().describe("Longer Markdown detail"),
+      details: z.string().optional().describe("Longer Markdown details"),
       session: z.string().optional().describe("Name of this AI chat or session, shown on the task as 'Added by AI · name'"),
+      link: z.string().optional().describe('A note to link, by path "{folder}/{note}", e.g. "Health/Weight". Unknown note = error, no task added'),
     },
     async (args) => {
       try {
@@ -361,13 +366,13 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
 
   server.tool(
     "update_task",
-    "Change a task: only the fields given change. detail replaces the whole detail text.",
+    "Change a task: only the fields given change. details replaces the whole details text.",
     {
       id: z.string().describe("Task id"),
       title: z.string().optional(),
       due: z.union([due, z.literal("")]).optional().describe('YYYY-MM-DD, or "" to clear'),
       color: color.optional(),
-      detail: z.string().optional().describe("New Markdown detail (replaces it)"),
+      details: z.string().optional().describe("New Markdown details (replaces them)"),
       status: z.enum(storage.TASK_STATUSES).optional().describe("active, done, backlog or expired"),
     },
     async ({ id, ...rest }) => {

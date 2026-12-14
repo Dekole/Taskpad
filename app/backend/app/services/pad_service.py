@@ -10,14 +10,18 @@ MAX_DEPTH = 5
 # 2.4.1 S1/S2: fixed top-level folders, created when missing and never deleted,
 # renamed or moved. README (in skills) maps the structure for every AI.
 SYSTEM_FOLDERS = ("inbox", "journal", "ctx", "skills")
+# 2.4.3 F1: inbox/filed holds filed quick notes and the Filing log; fixed like the above.
+FILED_PARENT = "inbox"
+FILED_FOLDER = "filed"
 README_FOLDER = "skills"
 README_NAME = "README"
 README_CONTENT = """# README
 
 Map of this Taskpad, for every AI. Read this before your first write.
 
-- Tasks: the Tasks page. Use list_tasks, get_task, add_task, update_task, complete_task, delete_task. Not notes.
+- Tasks: the Tasks page. Use list_tasks, get_task, add_task, update_task, complete_task, delete_task. Not notes. A task's long text is its "details".
 - inbox: quick notes. "Take a note", "note that", "remember this" = quick_note (always a new note).
+- inbox/filed: quick notes already filed by /taskpad_file ("file my inbox"), plus the note "Filing log" (what went where). Filing rules: ctx/ctx_taskpadfile; how-to: skills/taskpad_file.
 - journal: one note per day, titled YYYY-MM-DD. Use add_journal only when Peter says journal, diary or today's entry.
 - ctx: Peter's context (memory) notes, named ctx_{topic}.
 - skills: how-to notes, one per skill, first line "Use when: ...". This README lives here.
@@ -47,6 +51,9 @@ def _check_name(type: str, name: str) -> None:
 def _is_protected(db: Session, pad: Pad) -> bool:
     if pad.parent_id is None and pad.type == "folder" and pad.name in SYSTEM_FOLDERS:
         return True
+    if pad.type == "folder" and pad.name == FILED_FOLDER and pad.parent_id is not None:
+        parent = db.query(Pad).filter(Pad.id == pad.parent_id).first()
+        return bool(parent and parent.parent_id is None and parent.type == "folder" and parent.name == FILED_PARENT)
     if pad.type == "note" and pad.name == README_NAME and pad.parent_id is not None:
         parent = db.query(Pad).filter(Pad.id == pad.parent_id).first()
         return bool(parent and parent.parent_id is None and parent.name == README_FOLDER)
@@ -54,7 +61,7 @@ def _is_protected(db: Session, pad: Pad) -> bool:
 
 
 def ensure_system_folders(db: Session, user_id: str) -> None:
-    """Create any missing fixed folder and the README note (idempotent)."""
+    """Create any missing fixed folder, inbox/filed and the README note (idempotent)."""
     roots = {p.name: p for p in _live(db.query(Pad).filter(
         Pad.user_id == user_id, Pad.parent_id.is_(None), Pad.type == "folder")).all()}
     changed = False
@@ -66,6 +73,13 @@ def ensure_system_folders(db: Session, user_id: str) -> None:
             changed = True
     if changed:
         db.flush()
+    inbox = roots[FILED_PARENT]
+    has_filed = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == inbox.id,
+                                           Pad.type == "folder", Pad.name == FILED_FOLDER)).first()
+    if not has_filed:
+        db.add(Pad(id=str(uuid.uuid4()), user_id=user_id, parent_id=inbox.id, type="folder",
+                   name=FILED_FOLDER, depth=2, content="", metadata_json={}, last_modified=_now_str()))
+        changed = True
     home = roots[README_FOLDER]
     has_readme = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == home.id,
                                             Pad.type == "note", Pad.name == README_NAME)).first()

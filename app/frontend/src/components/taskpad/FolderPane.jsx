@@ -83,7 +83,7 @@ function NameInput({ id, initial = "", placeholder, label, indent = 0, onSubmit,
   );
 }
 
-function FolderMenu({ folder, onAction, onClose }) {
+function FolderMenu({ folder, folders, onAction, onClose }) {
   const ref = useRef(null);
   useEffect(() => {
     ref.current?.querySelector("button")?.focus();
@@ -91,7 +91,7 @@ function FolderMenu({ folder, onAction, onClose }) {
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [onClose]);
-  const fixed = isFixed(folder);
+  const fixed = isFixed(folder, folders);
   const items = [
     folder.depth < MAX_DEPTH - 1 && ["subfolder", "New subfolder"],
     !fixed && ["move", "Move to…"],
@@ -182,7 +182,7 @@ function FolderNode(props) {
         >
           ⋯
         </button>
-        {menuOpen && <FolderMenu folder={folder} onAction={onFolderAction} onClose={() => setMenuOpen(false)} />}
+        {menuOpen && <FolderMenu folder={folder} folders={folders} onAction={onFolderAction} onClose={() => setMenuOpen(false)} />}
       </div>
 
       {creatingFolder?.parentId === folder.id && (

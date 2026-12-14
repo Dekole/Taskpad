@@ -1,5 +1,5 @@
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Depends, Header
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.auth.session import pad_user_id as current_user_id
@@ -11,22 +11,27 @@ from app.services import task_service
 router = APIRouter()
 
 
-class CreateTaskRequest(BaseModel):
+class _TaskBody(BaseModel):
+    # 2.4.3 R2: unknown fields (e.g. the old "notes") are rejected, not silently dropped.
+    model_config = ConfigDict(extra="forbid")
+
+
+class CreateTaskRequest(_TaskBody):
     title: str
     category: str | None = None  # None = last color used (2.4.1 G5)
     due_date: str = ""
-    notes: str = ""
+    details: str = ""
     added_by: str | None = None
     linked_note_ids: list[str] = []
 
 
-class UpdateTaskRequest(BaseModel):
+class UpdateTaskRequest(_TaskBody):
     title: str | None = None
     category: str | None = None
     due_date: str | None = None
     status: str | None = None
     never_stale: bool | None = None
-    notes: str | None = None
+    details: str | None = None
     linked_note_ids: list[str] | None = None
 
 
@@ -41,9 +46,12 @@ def get_tasks(db: Session = Depends(get_db), user_id: str = Depends(current_user
 
 
 @router.post("")
-def create_task(body: CreateTaskRequest, db: Session = Depends(get_db), user_id: str = Depends(current_user_id)):
+def create_task(body: CreateTaskRequest, db: Session = Depends(get_db), user_id: str = Depends(current_user_id),
+                x_service_token: str | None = Header(default=None)):
+    # 2.4.3 T1: the MCP (service token) uses the sticky color but never changes it.
     return task_service.create_task(db, user_id, body.title, body.category, body.due_date,
-                                    body.notes, body.added_by, body.linked_note_ids)
+                                    body.details, body.added_by, body.linked_note_ids,
+                                    remember_color=x_service_token is None)
 
 
 @router.get("/last-color")

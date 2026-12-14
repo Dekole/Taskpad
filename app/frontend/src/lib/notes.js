@@ -133,7 +133,14 @@ export function joinTitleLine(name, body, hadTitleLine) {
 export const MAX_DEPTH = 5;
 export const FIXED_FOLDERS = ["inbox", "journal", "ctx", "skills"];
 
-export const isFixed = (f) => !f.parent_id && FIXED_FOLDERS.includes(f.name);
+// 2.4.3 F1: inbox/filed (filed quick notes + the Filing log) is fixed too.
+export const FILED_FOLDER = "filed";
+
+export const isFixed = (f, folders = []) => {
+  if (!f.parent_id) return FIXED_FOLDERS.includes(f.name);
+  const parent = folders.find((p) => p.id === f.parent_id);
+  return f.name === FILED_FOLDER && !!parent && !parent.parent_id && parent.name === "inbox";
+};
 
 // Hidden "_" folders (2.2) and everything under them are left out.
 export function treeFolders(folders) {

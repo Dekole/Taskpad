@@ -25,7 +25,8 @@ class Task(Base):
     last_modified = Column(String, default="")
     never_stale = Column(Boolean, default=False)
     # 2.4.1: task detail (Markdown), who added it, linked pad notes.
-    notes = Column(Text, default="")
+    # Column was "notes" until 2.4.3 (renamed at startup, see RENAMED_COLUMNS).
+    details = Column(Text, default="")
     added_by = Column(String, nullable=True)  # NULL = Peter on the page; else e.g. "Claude"
     linked_note_ids = Column(JSON().with_variant(JSONB(), "postgresql"), default=list)
 
