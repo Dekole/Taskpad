@@ -44,7 +44,9 @@ export function useTasks(enabled, onUnauthorized) {
       }
       if (updates.status) {
         const already = next[updates.status].find((t) => t.id === taskId);
-        if (!already) next[updates.status] = [...next[updates.status], updated];
+        // 2.4.4 D1: Done is newest first, so a task just marked done goes to the top.
+        if (!already) next[updates.status] = updates.status === "done"
+          ? [updated, ...next.done] : [...next[updates.status], updated];
       }
       return next;
     });
@@ -88,6 +90,8 @@ export function useTasks(enabled, onUnauthorized) {
       const list = next[updated.status] || (next[updated.status] = []);
       if (old && old.status === updated.status) {
         next[updated.status] = prev[updated.status].map((t) => (t.id === updated.id ? updated : t));
+      } else if (updated.status === "done") {
+        list.unshift(updated);  // 2.4.4 D1
       } else {
         list.push(updated);
       }

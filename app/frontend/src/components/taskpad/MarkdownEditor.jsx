@@ -6,7 +6,52 @@ import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirr
 import { Decoration, EditorView, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentLess, insertTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
+import { stampNow } from "../../lib/notes";
+
+// 2.4.4 N5: a Markdown list line ("-", "*", "+", "1.", "- [ ]").
+const LIST_LINE = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
+
+function listLinesIn(state) {
+  const lines = new Map();
+  for (const r of state.selection.ranges) {
+    for (let n = state.doc.lineAt(r.from).number; n <= state.doc.lineAt(r.to).number; n++) {
+      lines.set(n, state.doc.line(n));
+    }
+  }
+  const all = [...lines.values()];
+  return all.length && all.every((l) => LIST_LINE.test(l.text)) ? all : null;
+}
+
+// Tab on a list line indents it one level (a tab at the line start, like Obsidian);
+// Tab elsewhere inserts a tab. Focus never leaves the editor.
+function indentList(view) {
+  const lines = listLinesIn(view.state);
+  if (!lines) return insertTab(view);
+  view.dispatch(view.state.update({
+    changes: lines.map((l) => ({ from: l.from, insert: "\t" })), userEvent: "input.indent",
+  }));
+  return true;
+}
+
+function outdentList(view) {
+  const lines = listLinesIn(view.state);
+  if (!lines) return indentLess(view);
+  const changes = [];
+  for (const l of lines) {
+    const m = /^(\t| {1,4})/.exec(l.text);
+    if (m) changes.push({ from: l.from, to: l.from + m[1].length });
+  }
+  if (changes.length) view.dispatch(view.state.update({ changes, userEvent: "delete.dedent" }));
+  return true;
+}
+
+// 2.4.4 N4: insert the "YYYYMMDD h:mm AM" stamp at the cursor.
+function insertStamp(view) {
+  view.dispatch(view.state.replaceSelection(stampNow()));
+  view.focus();
+  return true;
+}
 
 class BulletWidget extends WidgetType {
   eq() { return true; }
@@ -81,6 +126,9 @@ const headingLine = [1, 2, 3].map((n) => Decoration.line({ class: `cm-md-h${n}` 
 const activeLine = Decoration.line({ class: "cm-md-active" });
 const rawTableLine = Decoration.line({ class: "cm-md-raw-table" });
 const doneText = Decoration.mark({ class: "cm-md-done" });
+// 2.4.4 N6: clickable links; the URL travels on the element as data-href.
+const linkMark = (href) => Decoration.mark({ class: "cm-md-link", attributes: { "data-href": href, title: href } });
+const safeHref = (url) => (/^https?:\/\//i.test(url) ? url : null);
 
 function activeLines(state) {
   const lines = new Set();
@@ -149,6 +197,27 @@ function buildDecorations(state, focused) {
         }
         if (text === "-" || text === "*" || text === "+") decos.push(bullet.range(from, to));
         return;
+      }
+      if (name === "Link") {
+        const urlNode = node.node.getChild("URL");
+        const href = urlNode && safeHref(state.sliceDoc(urlNode.from, urlNode.to));
+        const marks = node.node.getChildren("LinkMark");
+        if (href && marks.length >= 2) {
+          const textFrom = marks[0].to;
+          const textTo = marks[1].from;
+          if (textTo > textFrom) decos.push(linkMark(href).range(textFrom, textTo));
+          if (!isActive(from)) {
+            decos.push(hide.range(from, textFrom)); // "["
+            decos.push(hide.range(textTo, to)); // "](url)"
+          }
+        }
+        return false;
+      }
+      if (name === "URL" || name === "Autolink") {
+        const raw = state.sliceDoc(from, to).replace(/^<|>$/g, "");
+        const href = safeHref(raw);
+        if (href && to > from) decos.push(linkMark(href).range(from, to));
+        return false;
       }
       if (name === "Table") {
         if (!spansActive(from, to)) {
@@ -221,6 +290,23 @@ const theme = EditorView.theme({
   ".cm-md-table-wrap tr:last-child td": { borderBottom: "none" },
   ".cm-md-table-wrap th:last-child, .cm-md-table-wrap td:last-child": { borderRight: "none" },
   ".cm-placeholder": { color: "#8b919a" },
+  ".cm-md-link": { color: "#2563eb", textDecoration: "underline", cursor: "pointer" },
+});
+
+// 2.4.4 N6: a click on a link opens it in a new tab when the cursor isn't on that
+// line; on the line being edited, Ctrl/⌘+click opens it (a plain click edits).
+const linkClicks = EditorView.domEventHandlers({
+  mousedown(e, view) {
+    if (e.button !== 0) return false;
+    const el = e.target instanceof Element ? e.target.closest("[data-href]") : null;
+    if (!el) return false;
+    const pos = view.posAtDOM(el);
+    const editing = view.hasFocus && activeLines(view.state).has(view.state.doc.lineAt(pos).number);
+    if (editing && !(e.ctrlKey || e.metaKey)) return false;
+    e.preventDefault();
+    window.open(el.getAttribute("data-href"), "_blank", "noopener,noreferrer");
+    return true;
+  },
 });
 
 function createState(doc, handlers) {
@@ -230,8 +316,10 @@ function createState(doc, handlers) {
       history(),
       EditorView.lineWrapping,
       markdown({ base: markdownLanguage }), // includes Enter/Backspace list handling (5.4)
+      indentUnit.of("\t"), // 2.4.4 N5: list levels are tabs, like Obsidian (Enter keeps them as tabs)
       focusedField,
       livePreview,
+      linkClicks,
       EditorView.focusChangeEffect.of((_state, focusing) => setFocused.of(focusing)),
       placeholder("Start writing…"),
       theme,
@@ -239,7 +327,8 @@ function createState(doc, handlers) {
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => { handlers.current.onSave?.(); return true; } },
         { key: "Escape", run: (view) => { view.contentDOM.blur(); return true; } },
-        { key: "Tab", run: insertTab, shift: indentLess },
+        { key: "Tab", run: indentList, shift: outdentList, preventDefault: true },
+        { key: "Mod-Shift-d", preventDefault: true, run: insertStamp },
         {
           key: "ArrowUp",
           run: (view) => {
@@ -292,6 +381,7 @@ export const MarkdownEditor = forwardRef(function MarkdownEditor(
       v.focus();
       v.dispatch({ selection: EditorSelection.cursor(v.state.doc.length), scrollIntoView: true });
     },
+    insertStamp() { insertStamp(view.current); },
   }));
 
   // Clicking the empty space below the note continues at the end (5.4).
@@ -303,5 +393,18 @@ export const MarkdownEditor = forwardRef(function MarkdownEditor(
     v.dispatch({ selection: EditorSelection.cursor(v.state.doc.length), scrollIntoView: true });
   };
 
-  return <div ref={host} onMouseDown={onMouseDown} aria-label="Note content" className="min-h-[200px] cursor-text pb-2" />;
+  return (
+    <div className="relative">
+      {/* 2.4.4 N4: the 🕒 button inserts the stamp; mousedown keeps the cursor where it is. */}
+      <div className="flex justify-end">
+        <button type="button" title="Insert date and time (Ctrl/⌘+Shift+D)" aria-label="Insert date and time"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => view.current && insertStamp(view.current)}
+          className="rounded-md px-1.5 py-0.5 text-[14px] leading-none text-[#6b717a] hover:bg-[#eef1f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#2563eb]">
+          🕒
+        </button>
+      </div>
+      <div ref={host} onMouseDown={onMouseDown} aria-label="Note content" className="min-h-[200px] cursor-text pb-2" />
+    </div>
+  );
 });

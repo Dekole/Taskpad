@@ -1,10 +1,62 @@
 // Left pane: folder tree (up to 5 levels) and notes (2.4.1 A3).
 // Visual design: Claude Design canvas "Taskpad v2.4" (P8YBrAQNSS83SuiJou4HWA), sidebar card.
 import { useEffect, useRef, useState } from "react";
-import { MAX_DEPTH, childFolders, groupByMonth, isDatedFolder, isFixed } from "../../lib/notes";
+import { MAX_DEPTH, childFolders, groupByMonth, isDatedFolder, isFixed, isInternalRoot } from "../../lib/notes";
 
 const focusRing = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#2563eb]";
 const INDENT = 14; // px per level
+
+// 2.4.4 N7: what is being dragged ({ kind: "note" | "folder", id, parentId }). The browser
+// hides drag data until the drop, so the target reads it from here while hovering.
+let dragging = null;
+const DRAG_TYPE = "application/x-taskpad-item";
+
+function dragProps(item, enabled = true) {
+  if (!enabled) return {};
+  return {
+    draggable: true,
+    onDragStart: (e) => {
+      dragging = item;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(item));
+      e.dataTransfer.setData("text/plain", item.name || "");
+    },
+    onDragEnd: () => { dragging = null; },
+  };
+}
+
+// A drop target: highlights while an item hovers over it, calls onDrop(item, targetId).
+function useDropTarget(targetId, onDrop) {
+  const [over, setOver] = useState(false);
+  const depthRef = useRef(0);
+  const props = {
+    onDragEnter: (e) => {
+      if (!dragging) return;
+      e.preventDefault();
+      depthRef.current += 1;
+      setOver(true);
+    },
+    onDragOver: (e) => {
+      if (!dragging) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+    },
+    onDragLeave: () => {
+      depthRef.current = Math.max(0, depthRef.current - 1);
+      if (!depthRef.current) setOver(false);
+    },
+    onDrop: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      depthRef.current = 0;
+      setOver(false);
+      const item = dragging;
+      dragging = null;
+      if (item && onDrop) onDrop(item, targetId);
+    },
+  };
+  return [over, props];
+}
 
 function TrashIcon() {
   return (
@@ -15,10 +67,11 @@ function TrashIcon() {
   );
 }
 
-function NoteRow({ note, current, indent, onOpen, onDelete }) {
+function NoteRow({ note, folderId, current, indent, onOpen, onDelete }) {
   const label = note.name || "Untitled";
   return (
-    <li className="group flex items-center gap-0.5" style={{ paddingLeft: indent }}>
+    <li className="group flex items-center gap-0.5" style={{ paddingLeft: indent }}
+      {...dragProps({ kind: "note", id: note.id, parentId: folderId, name: label })}>
       <button
         type="button"
         onClick={() => onOpen(note)}
@@ -119,9 +172,11 @@ function FolderNode(props) {
   const {
     folder, folders, notesByFolder, openFolderId, expanded, currentId, creatingFolder, renamingId,
     onFolderClick, onCreate, onOpenNote, onDeleteNote, onCreateFolder, onCancelFolder,
-    onFolderAction, onRename, onCancelRename,
+    onFolderAction, onRename, onCancelRename, onDrop,
   } = props;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [over, dropProps] = useDropTarget(folder.id, onDrop);
+  const internal = isInternalRoot(folder); // 2.4.4 F2: shown last, in gray
   const notes = notesByFolder[folder.id] || [];
   const kids = childFolders(folders, folder.id);
   const open = expanded.has(folder.id);
@@ -141,14 +196,19 @@ function FolderNode(props) {
 
   return (
     <li className="mb-0.5">
-      <div className={`relative flex items-center gap-1 rounded-md ${folder.id === openFolderId ? "bg-[#f6f7f9]" : ""}`}
-        style={{ paddingLeft: indent }}>
+      <div className={`relative flex items-center gap-1 rounded-md ${
+          over ? "bg-[#e8eefc] ring-2 ring-[#2563eb]" : folder.id === openFolderId ? "bg-[#f6f7f9]" : ""}`}
+        style={{ paddingLeft: indent }}
+        data-drop-folder={folder.name}
+        {...dropProps}
+        {...dragProps({ kind: "folder", id: folder.id, parentId: folder.parent_id || null, name: folder.name },
+          !isFixed(folder, folders))}>
         <button
           type="button"
           onClick={() => onFolderClick(folder)}
           aria-expanded={open}
           className={`flex-1 min-w-0 flex items-center gap-2 rounded-md py-[6px] pl-2 pr-1 text-left text-[15px] ${
-            folder.depth === 1 ? "font-semibold" : "font-medium"} text-[#1f2328] ${focusRing}`}
+            folder.depth === 1 ? "font-semibold" : "font-medium"} ${internal ? "text-[#8b919a]" : "text-[#1f2328]"} ${focusRing}`}
         >
           <span aria-hidden="true" className="w-3 text-[11px] text-[#6b717a]">{open ? "▾" : "▸"}</span>
           <span aria-hidden="true">{pinned ? "📥" : open ? "📂" : "📁"}</span>
@@ -207,7 +267,7 @@ function FolderNode(props) {
               )}
               <ul>
                 {group.notes.map((note) => (
-                  <NoteRow key={note.id} note={note} current={note.id === currentId} indent={indent + INDENT + 18}
+                  <NoteRow key={note.id} note={note} folderId={folder.id} current={note.id === currentId} indent={indent + INDENT + 18}
                     onOpen={onOpenNote} onDelete={onDeleteNote} />
                 ))}
               </ul>
@@ -220,11 +280,14 @@ function FolderNode(props) {
 }
 
 export function FolderPane(props) {
-  const { folders, creatingFolder, onStartFolder, onCreateFolder, onCancelFolder } = props;
+  const { folders, creatingFolder, onStartFolder, onCreateFolder, onCancelFolder, onDrop } = props;
   const roots = childFolders(folders, null);
+  // Dropping a folder on the "Folders" header moves it to the top level (2.4.4 N7).
+  const [over, dropProps] = useDropTarget(null, onDrop);
   return (
     <>
-      <div className="flex items-center justify-between px-2 pt-1 pb-2">
+      <div className={`flex items-center justify-between rounded-md px-2 pt-1 pb-2 ${over ? "bg-[#e8eefc] ring-2 ring-[#2563eb]" : ""}`}
+        data-drop-folder="(top level)" {...dropProps}>
         <span className="text-[12px] font-semibold tracking-[0.7px] text-[#6b717a]">FOLDERS</span>
         <button
           type="button"

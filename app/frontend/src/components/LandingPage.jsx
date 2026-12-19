@@ -9,8 +9,8 @@ const LINKEDIN_URL = "https://www.linkedin.com/in/peter-chen-5832a721/";
 const features = [
   {
     icon: Clock,
-    title: "Tasks expire automatically",
-    body: "Tasks that go untouched for too long move to Expired on their own. Your active list stays focused without any manual cleanup.",
+    title: "Stale tasks get cleaned up",
+    body: "Untouched tasks turn yellow, orange, then red, and are deleted after 90 days. Your active list stays focused without any manual cleanup.",
   },
   {
     icon: SplitSquareVertical,
@@ -37,7 +37,7 @@ export function LandingPage() {
         </h2>
         <p className="text-gray-500 text-base max-w-md mb-10 leading-relaxed">
           Most task apps let clutter accumulate for years. Taskpad automatically
-          expires stale tasks so your list reflects what actually matters.
+          cleans up stale tasks so your list reflects what actually matters.
         </p>
         <a
           href={`${API_BASE}/api/auth/login`}

@@ -36,11 +36,29 @@ def startup():
     for attempt in range(10):
         try:
             init_db()
-            return
+            break
         except Exception as e:
             if attempt == 9:
                 raise RuntimeError(f"Could not connect to database after 10 attempts: {e}")
             time.sleep(2)
+    _ensure_folders_for_all_users()
+
+
+def _ensure_folders_for_all_users():
+    """2.4.4 F1/F3: create _internal/filed and move inbox/filed into it at deploy, for every
+    user (it also runs on each user's first folder listing, so a failure here is only logged)."""
+    from app.db.database import SessionLocal
+    from app.db.models import User
+    from app.services.pad_service import ensure_system_folders
+    db = SessionLocal()
+    try:
+        for (uid,) in db.query(User.id).all():
+            ensure_system_folders(db, uid)
+    except Exception as e:  # never block startup on this
+        db.rollback()
+        print(f"startup: ensure_system_folders failed: {e}", flush=True)
+    finally:
+        db.close()
 
 
 @app.get("/api/health")

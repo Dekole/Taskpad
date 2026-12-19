@@ -6,7 +6,9 @@ from app.db.models import Task, User
 
 DATETIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 VALID_STATUSES = {"active", "done", "backlog", "expired"}
-VALID_CATEGORIES = {"gray", "green", "yellow", "red"}
+VALID_CATEGORIES = {"gray", "green", "yellow", "red", "work", "buy"}  # 2.4.4 W1
+# 2.4.4 A3: active/backlog tasks are deleted for good at this many days stale.
+DELETE_AFTER_DAYS = 90
 
 
 def _now_str() -> str:
@@ -34,6 +36,7 @@ def _serialize(task: Task) -> dict:
         "last_modified": task.last_modified or "",
         "never_stale": task.never_stale,
         "days_stale": _days_stale(task.last_modified),
+        "done_at": task.done_at or "",
         "details": task.details or "",
         "added_by": task.added_by,
         "linked_note_ids": list(task.linked_note_ids or []),
@@ -43,19 +46,25 @@ def _serialize(task: Task) -> dict:
 def get_all_tasks(db: Session, user_id: str) -> dict:
     tasks = db.query(Task).filter(Task.user_id == user_id).all()
 
-    # Auto-expire tasks stale for 8+ days
-    dirty = False
+    # 2.4.4 A3/A4: no more 8-day auto-expire; active/backlog tasks are deleted at 90 days
+    # stale (never-stale, done and already-expired tasks are left alone).
+    keep = []
     for t in tasks:
-        if _days_stale(t.last_modified) >= 8 and t.status in ("active", "backlog") and not t.never_stale:
-            t.status = "expired"
-            dirty = True
-    if dirty:
+        if (t.status in ("active", "backlog") and not t.never_stale
+                and _days_stale(t.last_modified) >= DELETE_AFTER_DAYS):
+            db.delete(t)
+        else:
+            keep.append(t)
+    if len(keep) != len(tasks):
         db.commit()
 
-    serialized = [_serialize(t) for t in tasks]
+    serialized = [_serialize(t) for t in keep]
+    # 2.4.4 D1/D2: Done = newest done first; tasks done before done_at existed use last_modified.
+    done = sorted([t for t in serialized if t["status"] == "done"],
+                  key=lambda x: x["done_at"] or x["last_modified"], reverse=True)
     return {
         "active": sorted([t for t in serialized if t["status"] == "active"], key=lambda x: x["order"]),
-        "done": sorted([t for t in serialized if t["status"] == "done"], key=lambda x: x["order"]),
+        "done": done,
         "backlog": sorted([t for t in serialized if t["status"] == "backlog"], key=lambda x: x["order"]),
         "expired": sorted([t for t in serialized if t["status"] == "expired"], key=lambda x: x["order"]),
     }
@@ -117,7 +126,12 @@ def update_task(db: Session, user_id: str, task_id: str, updates: dict) -> dict 
     if "due_date" in updates:
         task.due_date = updates["due_date"]
     if "status" in updates and updates["status"] in VALID_STATUSES:
-        task.status = updates["status"]
+        new_status = updates["status"]
+        if new_status == "done" and task.status != "done":
+            task.done_at = _now_str()  # 2.4.4 D2
+        elif new_status != "done":
+            task.done_at = None
+        task.status = new_status
     if "never_stale" in updates:
         task.never_stale = updates["never_stale"]
     if "details" in updates:

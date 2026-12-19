@@ -34,6 +34,7 @@ ADDED_COLUMNS = [
     ("tasks", "details", "TEXT DEFAULT ''"),
     ("tasks", "added_by", "VARCHAR"),
     ("tasks", "linked_note_ids", "JSONB" if engine.dialect.name == "postgresql" else "JSON"),
+    ("tasks", "done_at", "VARCHAR"),
 ]
 
 

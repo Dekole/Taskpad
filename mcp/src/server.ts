@@ -123,7 +123,11 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
     async ({ folder, title }) => {
       try {
         const note = await storage.getNote({ folder, title });
-        return textResult(`# ${note.title}\n(folder: ${note.folder})\n\n${note.content}`);
+        // 2.4.4 M1: don't repeat the title when the note already starts with it.
+        const own = `# ${note.title}`;
+        const lines = note.content.replace(/^\s+/, "").split("\n");
+        const body = lines[0].trim() === own ? lines.slice(1).join("\n").replace(/^\n+/, "") : note.content;
+        return textResult(`${own}\n(folder: ${note.folder})\n\n${body}`);
       } catch (err) {
         return errorResult(err);
       }
@@ -350,7 +354,7 @@ export function createServer(opts: { captureOnly?: boolean } = {}): McpServer {
     {
       title: z.string().describe("Short task title"),
       due: due.optional().describe("Due date, YYYY-MM-DD"),
-      color: color.optional().describe("gray, green, yellow or red; omit to reuse the last color"),
+      color: color.optional().describe("gray, green, yellow, red, work (red with W) or buy (purple with B); omit to reuse the last color"),
       details: z.string().optional().describe("Longer Markdown details"),
       session: z.string().optional().describe("Name of this AI chat or session, shown on the task as 'Added by AI · name'"),
       link: z.string().optional().describe('A note to link, by path "{folder}/{note}", e.g. "Health/Weight". Unknown note = error, no task added'),
