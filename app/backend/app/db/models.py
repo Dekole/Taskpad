@@ -29,6 +29,7 @@ class Task(Base):
     details = Column(Text, default="")
     added_by = Column(String, nullable=True)  # NULL = Peter on the page; else e.g. "Claude"
     linked_note_ids = Column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    done_at = Column(String, nullable=True)  # 2.4.4 D2: when it was marked done; NULL otherwise
 
 
 class Pad(Base):

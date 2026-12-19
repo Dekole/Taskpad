@@ -68,7 +68,11 @@ function normalizeFolder(folder?: string): string {
 // Folders are addressed by path, e.g. "Work/First Resonance" (2.4.1 A4).
 interface FolderRow { id: string; parent_id: string | null; type: string; name: string; depth: number; path?: string }
 
-async function allFolders(): Promise<FolderRow[]> {
+// "_" folders are hidden from the AI, except _internal when named by path (2.4.4 F4):
+// list_folders and searches across all folders still skip it.
+const INTERNAL_ROOT = "_internal";
+
+async function allFolders(includeInternal = false): Promise<FolderRow[]> {
   // The root listing also creates the fixed folders when missing (2.4.1 S1).
   await apiFetch(`/pad?user_id=${encodeURIComponent(USER_ID as string)}&root_only=true&type=folder`);
   const rows: FolderRow[] = await apiFetch(`/pad/tree?user_id=${encodeURIComponent(USER_ID as string)}`);
@@ -79,7 +83,12 @@ async function allFolders(): Promise<FolderRow[]> {
     for (let cur: FolderRow | undefined = f; cur; cur = cur.parent_id ? byId.get(cur.parent_id) : undefined) names.unshift(cur.name);
     f.path = names.join("/");
   }
-  return folders.filter((f) => !f.path!.split("/").some((n) => n.startsWith("_")));
+  return folders.filter((f) => {
+    const parts = f.path!.split("/");
+    if (includeInternal && f.parent_id === null && parts[0] === INTERNAL_ROOT) return true;
+    if (includeInternal && parts[0] === INTERNAL_ROOT) return !parts.slice(1).some((n) => n.startsWith("_"));
+    return !parts.some((n) => n.startsWith("_"));
+  });
 }
 
 function splitPath(folder: string): string[] {
@@ -90,7 +99,9 @@ function resolvePath(folders: FolderRow[], folder: string): FolderRow | null {
   let parent: string | null = null;
   let found: FolderRow | null = null;
   for (const part of splitPath(folder)) {
-    found = folders.find((f) => (f.parent_id ?? null) === parent && normalizeForMatch(f.name) === normalizeForMatch(part)) ?? null;
+    const siblings = folders.filter((f) => (f.parent_id ?? null) === parent);
+    found = siblings.find((f) => f.name === part)
+      ?? siblings.find((f) => normalizeForMatch(f.name) === normalizeForMatch(part)) ?? null;
     if (!found) return null;
     parent = found.id;
   }
@@ -103,7 +114,7 @@ async function listRootFolders(): Promise<PadEntry[]> {
 }
 
 async function findRootFolder(folder: string): Promise<PadEntry | null> {
-  const f = resolvePath(await allFolders(), folder);
+  const f = resolvePath(await allFolders(true), folder);
   return f ? { id: f.id, parent_id: f.parent_id, type: "folder", name: f.path!, content: "", metadata_json: {} } : null;
 }
 
@@ -130,7 +141,7 @@ export async function listFolders(): Promise<string[]> {
 export async function createFolder(folder: string): Promise<string> {
   const parts = splitPath(normalizeFolder(folder));
   if (!parts.length) throw new Error("Folder name must not be empty.");
-  const folders = await allFolders();
+  const folders = await allFolders(true);
   let parent: string | null = null;
   const done: string[] = [];
   for (const part of parts) {
@@ -536,7 +547,7 @@ export interface Task {
 }
 
 export const TASK_STATUSES = ["active", "done", "backlog", "expired"] as const;
-export const TASK_COLORS = ["gray", "green", "yellow", "red"] as const;
+export const TASK_COLORS = ["gray", "green", "yellow", "red", "work", "buy"] as const;
 
 export async function listTasks(status: string): Promise<Task[]> {
   const all = await apiFetch(`/tasks?${q()}`);

@@ -9,10 +9,13 @@ MAX_DEPTH = 5
 
 # 2.4.1 S1/S2: fixed top-level folders, created when missing and never deleted,
 # renamed or moved. README (in skills) maps the structure for every AI.
-SYSTEM_FOLDERS = ("inbox", "journal", "ctx", "skills")
-# 2.4.3 F1: inbox/filed holds filed quick notes and the Filing log; fixed like the above.
-FILED_PARENT = "inbox"
+# 2.4.4 F1: _internal is fixed too; the page shows it last (the one "_" folder shown).
+SYSTEM_FOLDERS = ("inbox", "journal", "ctx", "skills", "_internal")
+# 2.4.4 F1: _internal/filed holds filed quick notes and the Filing log (was inbox/filed in 2.4.3).
+FILED_PARENT = "_internal"
 FILED_FOLDER = "filed"
+OLD_FILED_PARENT = "inbox"  # 2.4.4 F3: inbox/filed is moved into _internal/filed, then removed
+FILING_LOG = "Filing log"
 README_FOLDER = "skills"
 README_NAME = "README"
 README_CONTENT = """# README
@@ -21,7 +24,7 @@ Map of this Taskpad, for every AI. Read this before your first write.
 
 - Tasks: the Tasks page. Use list_tasks, get_task, add_task, update_task, complete_task, delete_task. Not notes. A task's long text is its "details".
 - inbox: quick notes. "Take a note", "note that", "remember this" = quick_note (always a new note).
-- inbox/filed: quick notes already filed by /taskpad_file ("file my inbox"), plus the note "Filing log" (what went where). Filing rules: ctx/ctx_taskpadfile; how-to: skills/taskpad_file.
+- _internal/filed: quick notes already filed by /taskpad_file ("file my inbox"), plus the note "Filing log" (what went where). Not in list_folders or searches; name it by path. Filing rules: ctx/ctx_taskpadfile; how-to: skills/taskpad_file.
 - journal: one note per day, titled YYYY-MM-DD. Use add_journal only when Peter says journal, diary or today's entry.
 - ctx: Peter's context (memory) notes, named ctx_{topic}.
 - skills: how-to notes, one per skill, first line "Use when: ...". This README lives here.
@@ -73,12 +76,16 @@ def ensure_system_folders(db: Session, user_id: str) -> None:
             changed = True
     if changed:
         db.flush()
-    inbox = roots[FILED_PARENT]
-    has_filed = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == inbox.id,
-                                           Pad.type == "folder", Pad.name == FILED_FOLDER)).first()
-    if not has_filed:
-        db.add(Pad(id=str(uuid.uuid4()), user_id=user_id, parent_id=inbox.id, type="folder",
-                   name=FILED_FOLDER, depth=2, content="", metadata_json={}, last_modified=_now_str()))
+    internal = roots[FILED_PARENT]
+    filed = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == internal.id,
+                                       Pad.type == "folder", Pad.name == FILED_FOLDER)).first()
+    if not filed:
+        filed = Pad(id=str(uuid.uuid4()), user_id=user_id, parent_id=internal.id, type="folder",
+                    name=FILED_FOLDER, depth=2, content="", metadata_json={}, last_modified=_now_str())
+        db.add(filed)
+        db.flush()
+        changed = True
+    if _move_old_filed(db, user_id, roots[OLD_FILED_PARENT], filed):
         changed = True
     home = roots[README_FOLDER]
     has_readme = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == home.id,
@@ -90,6 +97,34 @@ def ensure_system_folders(db: Session, user_id: str) -> None:
         changed = True
     if changed:
         db.commit()
+
+
+def _move_old_filed(db: Session, user_id: str, inbox: Pad, filed: Pad) -> bool:
+    """2.4.4 F3: move everything in inbox/filed into _internal/filed, then remove inbox/filed.
+    Idempotent: does nothing once inbox/filed is gone. If both hold a Filing log (an old
+    filer wrote to inbox/filed after the move), the old log's lines are appended, not lost."""
+    old = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == inbox.id,
+                                     Pad.type == "folder", Pad.name == FILED_FOLDER)).first()
+    if not old:
+        return False
+    kids = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == old.id)).all()
+    delta = filed.depth - old.depth
+    for kid in kids:
+        if kid.type == "note" and kid.name == FILING_LOG:
+            log = _live(db.query(Pad).filter(Pad.user_id == user_id, Pad.parent_id == filed.id,
+                                             Pad.type == "note", Pad.name == FILING_LOG)).first()
+            if log is not None:
+                log.content = (log.content or "").rstrip("\n") + "\n" + (kid.content or "")
+                log.last_modified = _now_str(log.last_modified)
+                kid.deleted_at = _now_str()
+                continue
+        for d in _descendants(db, user_id, kid.id):
+            d.depth += delta
+        kid.parent_id = filed.id
+        kid.depth += delta
+    db.flush()
+    old.deleted_at = _now_str()
+    return True
 
 
 def _descendants(db: Session, user_id: str, pad_id: str, deleted_at: str | None = None) -> list[Pad]:
