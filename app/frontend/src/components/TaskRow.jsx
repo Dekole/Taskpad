@@ -155,13 +155,14 @@ export function TaskRow({ task, section, onUpdate, onResetStale, onDelete, onOpe
       </div>
 
       {/* Days stale (2.4.4 A2/A6: gray 0-6, yellow 7-13, orange 14-29, red 30-89; none on Done) */}
-      <div className="relative shrink-0 min-w-8 flex justify-center">
+      {/* Fixed width so a red "{n}d · deleting in {m}d" badge doesn't push the other columns. */}
+      <div className="relative shrink-0 w-[150px] max-[760px]:w-auto max-[760px]:min-w-8 flex justify-end">
         {badge && (
         <button
           onClick={() => setShowStaleMenu((v) => !v)}
           title="Click to manage stale"
           data-stale={badge.level}
-          className={`min-w-8 whitespace-nowrap text-center text-xs font-semibold rounded px-1 py-0.5 transition-colors ${badge.cls}`}
+          className={`min-w-8 whitespace-nowrap text-center text-xs font-semibold rounded px-1 py-0.5 transition-colors max-[760px]:whitespace-normal max-[760px]:max-w-[64px] max-[760px]:leading-tight ${badge.cls}`}
         >
           {badge.text}
         </button>

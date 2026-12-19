@@ -123,7 +123,7 @@ export default function App() {
                 <div className="flex items-center gap-2 text-xs text-gray-400 pr-1">
                   <span className="w-28 text-center">Due</span>
                   <span className="w-6 text-center">Cat.</span>
-                  <span className="w-8 text-center">Stale</span>
+                  <span className="w-[150px] max-[760px]:w-8 text-right pr-1">Stale</span>
                   <span className="w-5" />
                 </div>
               </div>
@@ -170,7 +170,7 @@ export default function App() {
                 <div className="flex items-center gap-2 text-xs text-gray-400">
                   <span className="w-28 text-center">Due</span>
                   <span className="w-6 text-center">Cat.</span>
-                  <span className="w-8 text-center">Stale</span>
+                  <span className="w-[150px] max-[760px]:w-8 text-right pr-1">Stale</span>
                   <span className="w-5" />
                 </div>
               </div>

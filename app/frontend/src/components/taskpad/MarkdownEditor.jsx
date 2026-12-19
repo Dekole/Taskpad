@@ -6,7 +6,7 @@ import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirr
 import { Decoration, EditorView, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentLess, insertTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import { stampNow } from "../../lib/notes";
 
 // 2.4.4 N5: a Markdown list line ("-", "*", "+", "1.", "- [ ]").
@@ -316,6 +316,7 @@ function createState(doc, handlers) {
       history(),
       EditorView.lineWrapping,
       markdown({ base: markdownLanguage }), // includes Enter/Backspace list handling (5.4)
+      indentUnit.of("\t"), // 2.4.4 N5: list levels are tabs, like Obsidian (Enter keeps them as tabs)
       focusedField,
       livePreview,
       linkClicks,

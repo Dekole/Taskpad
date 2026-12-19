@@ -209,12 +209,16 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
   };
 
   useEffect(() => {
-    if (!focusAfterOpen.current || !draft) return;
+    // Wait for the editor to exist: the first note is chosen while "Loading notes…" shows (N1).
+    if (!focusAfterOpen.current || !draft || loading) return;
     const where = focusAfterOpen.current;
     focusAfterOpen.current = null;
-    if (where === "body") editorRef.current?.focusEnd();
-    if (where === "title") { titleRef.current?.focus(); titleRef.current?.select(); }
-  }, [editorKey, draft]);
+    // Next tick: a freshly mounted editor may still be replaced (React dev double mount).
+    setTimeout(() => {
+      if (where === "body") editorRef.current?.focusEnd();
+      if (where === "title") { titleRef.current?.focus(); titleRef.current?.select(); }
+    }, 0);
+  }, [editorKey, draft, loading]);
 
   // ---- Initial load (6.5) ----
 
