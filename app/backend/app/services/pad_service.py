@@ -64,7 +64,7 @@ def _is_protected(db: Session, pad: Pad) -> bool:
 
 
 def ensure_system_folders(db: Session, user_id: str) -> None:
-    """Create any missing fixed folder, inbox/filed and the README note (idempotent)."""
+    """Create any missing fixed folder, _internal/filed and the README note; move inbox/filed (idempotent)."""
     roots = {p.name: p for p in _live(db.query(Pad).filter(
         Pad.user_id == user_id, Pad.parent_id.is_(None), Pad.type == "folder")).all()}
     changed = False

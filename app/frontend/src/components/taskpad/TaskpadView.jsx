@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { padApi } from "../../lib/api";
 import {
-  childFolders, defaultFolder, entryDateLabel, folderPath, isDatedFolder, joinTitleLine, moveTargets,
-  resolveUniqueName, sortNotes, splitTitleLine, subtreeIds, todayIso, treeFolders,
+  childFolders, defaultFolder, dropError, entryDateLabel, filedFolder, folderPath, inboxFolder,
+  joinTitleLine, moveTargets, resolveUniqueName, sortNotes, splitTitleLine, stampNow, subtreeIds,
+  todayStamp, treeFolders,
 } from "../../lib/notes";
 import { DeleteFolderDialog, MoveDialog } from "./Dialogs";
 import { FolderPane } from "./FolderPane";
@@ -20,7 +21,15 @@ const timeLabel = (d = new Date()) =>
 
 function draftFrom(note, folderId) {
   const { body, hadTitleLine } = splitTitleLine(note.name, note.content);
-  return { id: note.id, folderId, name: note.name, body, hadTitleLine, base: note.last_modified };
+  return { id: note.id, key: note.id, folderId, name: note.name, body, hadTitleLine, base: note.last_modified };
+}
+
+// 2.4.4 N1/N3: a note that isn't saved yet. It's created on the first edit, so an
+// untouched one leaves no note behind. `key` stays the same once it gets an id.
+let newCount = 0;
+function newDraft(folderId, name) {
+  newCount += 1;
+  return { id: null, key: `new-${newCount}`, folderId, name, body: "", hadTitleLine: true, base: null };
 }
 
 function SaveStatus({ status }) {
@@ -130,14 +139,20 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
     setStatus({ kind: "saving" });
     const run = (async () => {
       try {
-        const updated = await padApi.updateNote(d.id, {
-          name, content, expected_last_modified: d.base,
-        });
-        replaceNote(d.folderId, updated);
+        let updated;
+        if (d.id) {
+          updated = await padApi.updateNote(d.id, { name, content, expected_last_modified: d.base });
+          replaceNote(d.folderId, updated);
+        } else {
+          // First edit of a new note (2.4.4 N1/N3): create it now.
+          updated = await padApi.createNote(d.folderId, name, content);
+          setNotesBoth((prev) => ({ ...prev, [d.folderId]: sortNotes([...(prev[d.folderId] || []), updated]) }));
+          localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ folderId: d.folderId, noteId: updated.id }));
+        }
         const cur = draftRef.current;
-        if (cur && cur.id === d.id) {
+        if (cur && cur.key === d.key) {
           const renamed = name !== d.name && cur.name === d.name;
-          setDraftBoth({ ...cur, base: updated.last_modified, ...(renamed ? { name } : {}) });
+          setDraftBoth({ ...cur, id: updated.id, base: updated.last_modified, ...(renamed ? { name } : {}) });
         }
         setStatus(dirtyRef.current ? { kind: "dirty" } : { kind: "saved", at: timeLabel() });
         return true;
@@ -171,17 +186,18 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
 
   // ---- Opening notes ----
 
+  // note: a saved note, a newDraft(), or null.
   const showNote = (note, folderId, { focus } = {}) => {
     clearTimeout(timerRef.current);
     dirtyRef.current = false;
     setConflictBoth(null);
-    setDraftBoth(note ? draftFrom(note, folderId) : null);
+    setDraftBoth(note ? (note.key ? note : draftFrom(note, folderId)) : null);
     setEditorKey((k) => k + 1);
     setStatus({ kind: "idle" });
     setOpenFolderId(folderId);
     focusAfterOpen.current = focus || null;
     if (folderId) setExpanded((prev) => new Set([...prev, ...ancestorsOf(foldersRef.current, folderId)]));
-    localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ folderId, noteId: note?.id || null }));
+    if (!note || note.id) localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ folderId, noteId: note?.id || null }));
   };
 
   // Flush the current note first (6.2); stay put if that save fails.
@@ -197,6 +213,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
     const where = focusAfterOpen.current;
     focusAfterOpen.current = null;
     if (where === "body") editorRef.current?.focusEnd();
+    if (where === "title") { titleRef.current?.focus(); titleRef.current?.select(); }
   }, [editorKey, draft]);
 
   // ---- Initial load (6.5) ----
@@ -210,6 +227,15 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
         setFolders(all);
         setNotesBoth(byFolder);
 
+        // 2.4.4 N1: open today's inbox note (title YYYYMMDD, Pacific), ready to write.
+        const inbox = inboxFolder(all);
+        if (inbox) {
+          const title = todayStamp();
+          const today = (byFolder[inbox.id] || []).find((n) => n.name === title);
+          setExpanded(new Set([inbox.id]));
+          showNote(today || newDraft(inbox.id, title), inbox.id, { focus: "body" });
+          return;
+        }
         let last = null;
         try { last = JSON.parse(localStorage.getItem(LAST_OPEN_KEY) || "null"); } catch { /* ignore */ }
         let folder = all.find((f) => f.id === last?.folderId) || defaultFolder(all);
@@ -263,21 +289,15 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
     if (latest) setPaneOpen(false);
   };
 
+  // 2.4.4 N3: "+" opens a new note titled with the stamp, selected so typing replaces it.
+  // It's saved on the first edit (title or body).
   const onCreate = async (folder) => {
     if (!(await save())) return;
     const notes = notesRef.current[folder.id] || [];
-    const base = isDatedFolder(notes) ? todayIso() : "Untitled";
-    const name = resolveUniqueName(notes.map((n) => n.name), base);
-    try {
-      const created = await padApi.createNote(folder.id, name, `# ${name}\n`);
-      setNotesBoth((prev) => ({ ...prev, [folder.id]: sortNotes([...(prev[folder.id] || []), created]) }));
-      setExpanded((prev) => new Set(prev).add(folder.id));
-      showNote(created, folder.id, { focus: "body" });
-      setPaneOpen(false);
-    } catch (e) {
-      handleError(e);
-      setStatus({ kind: "error", message: `Couldn't create note: ${e.message}` });
-    }
+    const name = resolveUniqueName(notes.map((n) => n.name), stampNow());
+    setExpanded((prev) => new Set(prev).add(folder.id));
+    showNote(newDraft(folder.id, name), folder.id, { focus: "title" });
+    setPaneOpen(false);
   };
 
   // ---- New folder (2.10) ----
@@ -316,7 +336,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
     setFolders(all);
     setNotesBoth(byFolder);
     const d = draftRef.current;
-    if (d) {
+    if (d && d.id) {
       const fid = Object.keys(byFolder).find((k) => byFolder[k].some((n) => n.id === d.id));
       if (fid && fid !== d.folderId) {
         setDraftBoth({ ...d, folderId: fid });
@@ -398,6 +418,50 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
     return null;
   };
 
+  // 2.4.4 N7: drag and drop in the tree. item: { kind, id, parentId }; targetId null = top level.
+  // Same checks and error text as the Move dialog; the server checks again.
+  const onDrop = async (item, targetId) => {
+    const why = dropError(folders, notesRef.current, item, targetId);
+    if (why) { setStatus({ kind: "error", message: `Can't move there: ${why}` }); return; }
+    if (item.kind === "note" && draftRef.current?.id === item.id && !(await save())) return;
+    try {
+      await padApi.move(item.id, targetId);
+      await reloadTree();
+      if (targetId) setExpanded((prev) => new Set([...prev, targetId]));
+      setStatus({ kind: "saved", at: timeLabel() });
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't move: ${e.message}` });
+    }
+  };
+
+  // 2.4.4 N8: Archive an inbox note into _internal/filed, with the Undo toast.
+  const onArchive = async () => {
+    const d = draftRef.current;
+    const filed = filedFolder(foldersRef.current);
+    if (!d?.id || !filed) return;
+    if (!(await save())) return;
+    const list = notesRef.current[d.folderId] || [];
+    const index = list.findIndex((n) => n.id === d.id);
+    const note = list[index];
+    try {
+      await padApi.move(d.id, filed.id);
+    } catch (e) {
+      handleError(e);
+      setStatus({ kind: "error", message: `Couldn't archive: ${e.message}` });
+      return;
+    }
+    const moved = { ...note, parent_id: filed.id };
+    const remaining = list.filter((n) => n.id !== d.id);
+    setNotesBoth((prev) => ({
+      ...prev, [d.folderId]: remaining, [filed.id]: sortNotes([...(prev[filed.id] || []), moved]),
+    }));
+    showNote(remaining[index] || remaining[index - 1] || null, d.folderId);
+    clearTimeout(toastTimerRef.current);
+    setToast({ kind: "archive", note: moved, folderId: d.folderId, filedId: filed.id });
+    toastTimerRef.current = setTimeout(() => setToast(null), TOAST_MS);
+  };
+
   // Open a note asked for from elsewhere (a task's linked note, 2.4.1 G3).
   useEffect(() => {
     if (!openNoteRequest || loading) return;
@@ -439,6 +503,18 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
     if (!t) return;
     clearTimeout(toastTimerRef.current);
     setToast(null);
+    if (t.kind === "archive") {
+      try {
+        await padApi.move(t.note.id, t.folderId);
+        await reloadTree();
+        const back = (notesRef.current[t.folderId] || []).find((n) => n.id === t.note.id);
+        if (back && (await save())) showNote(back, t.folderId);
+      } catch (e) {
+        handleError(e);
+        setStatus({ kind: "error", message: `Couldn't undo: ${e.message}` });
+      }
+      return;
+    }
     try {
       const restored = await padApi.restoreNote(t.note.id);
       setNotesBoth((prev) => ({ ...prev, [t.folderId]: sortNotes([...(prev[t.folderId] || []), restored]) }));
@@ -456,6 +532,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
   const chronological = useMemo(() => [...folderNotes].reverse(), [folderNotes]);
   const position = draft ? chronological.findIndex((n) => n.id === draft.id) : -1;
   const folderName = folders.find((f) => f.id === (draft?.folderId || openFolderId))?.name || "";
+  const inInbox = !!draft && draft.folderId === inboxFolder(folders)?.id && !!filedFolder(folders);
 
   const onRefresh = async () => {
     const d = draftRef.current;
@@ -550,6 +627,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
               openNote(note, fid);
             }}
             onDeleteNote={onDeleteNote}
+            onDrop={onDrop}
           />
         </nav>
 
@@ -573,13 +651,14 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
               </div>
               <div className="flex-1" />
               <SaveStatus status={status} />
+              {/* 2.4.4 N2: no Save button; autosave + Ctrl/⌘+S. N8: Archive on inbox notes. */}
               <div className="flex gap-2">
-                <button type="button" className={outlineBtn} onClick={startMoveNote} disabled={!draft}>Move…</button>
-                <button type="button" className={outlineBtn} onClick={onRefresh} disabled={!draft}>↻ Refresh</button>
-                <button type="button" onClick={() => save({ force: true })} disabled={!draft}
-                  className={`rounded-md border-0 bg-[#2563eb] px-[15px] py-1.5 text-[14.5px] font-medium text-white hover:bg-[#1d4ed8] disabled:opacity-50 disabled:cursor-not-allowed ${ring}`}>
-                  Save
-                </button>
+                {inInbox && (
+                  <button type="button" className={outlineBtn} onClick={onArchive} disabled={!draft?.id}
+                    title="Move this note to _internal/filed">Archive</button>
+                )}
+                <button type="button" className={outlineBtn} onClick={startMoveNote} disabled={!draft?.id}>Move…</button>
+                <button type="button" className={outlineBtn} onClick={onRefresh} disabled={!draft?.id}>↻ Refresh</button>
               </div>
             </div>
 
@@ -612,7 +691,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
                 </div>
                 <MarkdownEditor
                   ref={editorRef}
-                  docKey={`${draft.id}:${editorKey}`}
+                  docKey={`${draft.key}:${editorKey}`}
                   value={draft.body}
                   onChange={(body) => markDirty({ body })}
                   onSave={() => save({ force: true })}
@@ -621,7 +700,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
                 <div className="border-t border-[#f0f1f3] pt-2 text-[12.5px] text-[#6b717a]">
                   Formats as you type, like Obsidian: the line you&apos;re on shows Markdown, the rest renders. Autosaves · Ctrl/⌘+S saves now.
                 </div>
-                <LinkedTasks noteId={draft.id} onOpenTask={onOpenTask} />
+                {draft.id && <LinkedTasks noteId={draft.id} onOpenTask={onOpenTask} />}
               </>
             ) : (
               <div className="px-2.5 py-[60px] text-center text-[15px] text-[#6b717a]">
@@ -663,7 +742,7 @@ export function TaskpadView({ onUnauthorized, onOpenTask, openNoteRequest }) {
       {toast && (
         <div role="status"
           className="fixed bottom-5 left-1/2 z-20 flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-3.5 rounded-lg bg-[#1f2328] py-2.5 pl-4 pr-3 text-[14.5px] text-white shadow-[0_6px_20px_rgba(0,0,0,0.18)]">
-          <span className="truncate">Deleted &ldquo;{toast.note.name || "Untitled"}&rdquo;</span>
+          <span className="truncate">{toast.kind === "archive" ? "Archived" : "Deleted"} &ldquo;{toast.note.name || "Untitled"}&rdquo;</span>
           <button type="button" onClick={onUndo}
             className="rounded-md border border-[#6b717a] bg-transparent px-3 py-1 text-[14px] font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
             Undo

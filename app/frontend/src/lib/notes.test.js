@@ -102,13 +102,49 @@ test("move targets respect 5 levels and self", () => {
 
 import { isFixed } from "./notes.js";
 
-test("2.4.3 F1: inbox/filed is fixed, other 'filed' folders are not", () => {
+test("2.4.4 F1: _internal and _internal/filed are fixed; inbox/filed and other 'filed' are not", () => {
   const folders = [
     { id: "i", name: "inbox", parent_id: null }, { id: "w", name: "Work", parent_id: null },
-    { id: "f", name: "filed", parent_id: "i" }, { id: "g", name: "filed", parent_id: "w" },
+    { id: "x", name: "_internal", parent_id: null }, { id: "f", name: "filed", parent_id: "x" },
+    { id: "g", name: "filed", parent_id: "w" }, { id: "o", name: "filed", parent_id: "i" },
   ];
-  assert.equal(isFixed(folders[0], folders), true);
-  assert.equal(isFixed(folders[2], folders), true);
-  assert.equal(isFixed(folders[3], folders), false);
-  assert.equal(isFixed(folders[1], folders), false);
+  const byId = Object.fromEntries(folders.map((f) => [f.id, f]));
+  assert.equal(isFixed(byId.i, folders), true);
+  assert.equal(isFixed(byId.x, folders), true);
+  assert.equal(isFixed(byId.f, folders), true);
+  assert.equal(isFixed(byId.g, folders), false);
+  assert.equal(isFixed(byId.o, folders), false);
+  assert.equal(isFixed(byId.w, folders), false);
+});
+
+import { compactDatePrefix, dropError, filedFolder, stampNow, todayStamp } from "./notes.js";
+
+test("2.4.4 F2: _internal is the one '_' folder shown, always last; its '_' kids stay hidden", () => {
+  const t = [...tree, F("x", "_internal"), F("xf", "filed", "x", 2), F("xh", "_secret", "x", 2), F("z", "Zed")];
+  const vis = treeFolders(t);
+  assert.deepEqual(childFolders(vis, null).map((f) => f.name), ["inbox", "Alpha", "Work", "Zed", "_internal"]);
+  assert.ok(vis.some((f) => f.id === "xf") && !vis.some((f) => f.id === "xh" || f.id === "h"));
+  assert.equal(filedFolder(vis).id, "xf");
+});
+
+test("2.4.4 N1/N3/N4: stamps are Pacific time", () => {
+  const at = new Date("2026-12-19T05:30:00Z"); // 9:30 PM on the 18th in Pacific
+  assert.equal(todayStamp(at), "20261218");
+  assert.equal(stampNow(at), "20261218 9:30 PM");
+  assert.equal(stampNow(new Date("2026-07-04T16:05:00Z")), "20260704 9:05 AM");
+  assert.equal(compactDatePrefix("20261218"), "2026-12-18");
+  assert.equal(compactDatePrefix("20261218 9:30 PM"), "2026-12-18");
+  assert.equal(compactDatePrefix("202612189"), null);
+  assert.equal(entryDateLabel("20261218"), "Friday, Dec 18, 2026");
+});
+
+test("2.4.4 N7: drop rules match the Move dialog", () => {
+  const vis = treeFolders(tree);
+  const notes = { ncr: [{ id: "n1" }] };
+  assert.equal(dropError(vis, notes, { kind: "folder", id: "fr", parentId: "w" }, "q"), "can't move into itself");
+  assert.equal(dropError(vis, notes, { kind: "folder", id: "fr", parentId: "w" }, "as"), "would go past 5 levels");
+  assert.equal(dropError(vis, notes, { kind: "folder", id: "fr", parentId: "w" }, null), "");
+  assert.equal(dropError(vis, notes, { kind: "note", id: "n1", parentId: "ncr" }, "a"), "");
+  assert.equal(dropError(vis, notes, { kind: "note", id: "n1", parentId: "ncr" }, "ncr"), "already here");
+  assert.equal(dropError(vis, notes, { kind: "note", id: "n1", parentId: "ncr" }, null), "A note must be inside a folder");
 });

@@ -26,6 +26,30 @@ export function todayIso(now = new Date()) {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+// --- Stamps (2.4.4 N1, N3, N4): Pacific time, same as quick notes ---
+
+const PACIFIC = "America/Los_Angeles";
+
+function pacificParts(now) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: PACIFIC, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "numeric", minute: "2-digit", hour12: true,
+  }).formatToParts(now);
+  return Object.fromEntries(parts.map((p) => [p.type, p.value]));
+}
+
+// Today's date only, YYYYMMDD (the title of today's inbox note, N1).
+export function todayStamp(now = new Date()) {
+  const p = pacificParts(now);
+  return `${p.year}${p.month}${p.day}`;
+}
+
+// Date and time, "YYYYMMDD h:mm AM" (N3 new-note title, N4 insert).
+export function stampNow(now = new Date()) {
+  const p = pacificParts(now);
+  return `${p.year}${p.month}${p.day} ${p.hour}:${p.minute} ${p.dayPeriod.toUpperCase()}`;
+}
+
 // --- Dates (req 2.5, 4.2) ---
 
 export function datePrefix(title) {
@@ -38,8 +62,14 @@ export function datePrefix(title) {
   return m[0];
 }
 
+// "YYYYMMDD..." titles (quick notes, today's inbox note) as YYYY-MM-DD, or null.
+export function compactDatePrefix(title) {
+  const m = /^(\d{4})(\d{2})(\d{2})(?!\d)/.exec(title || "");
+  return m ? datePrefix(`${m[1]}-${m[2]}-${m[3]}`) : null;
+}
+
 export function entryDateLabel(title) {
-  const iso = datePrefix(title);
+  const iso = datePrefix(title) || compactDatePrefix(title);
   if (!iso) return "Date not available";
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("en-US", {
@@ -131,38 +161,60 @@ export function joinTitleLine(name, body, hadTitleLine) {
 // folders: every live folder row { id, name, parent_id, depth }.
 
 export const MAX_DEPTH = 5;
-export const FIXED_FOLDERS = ["inbox", "journal", "ctx", "skills"];
-
-// 2.4.3 F1: inbox/filed (filed quick notes + the Filing log) is fixed too.
+// 2.4.4 F1: _internal is fixed too, and so is _internal/filed (filed quick notes + the Filing log).
+export const INTERNAL_FOLDER = "_internal";
+export const FIXED_FOLDERS = ["inbox", "journal", "ctx", "skills", INTERNAL_FOLDER];
 export const FILED_FOLDER = "filed";
+
+export const isInternalRoot = (f) => !f.parent_id && f.name === INTERNAL_FOLDER;
 
 export const isFixed = (f, folders = []) => {
   if (!f.parent_id) return FIXED_FOLDERS.includes(f.name);
   const parent = folders.find((p) => p.id === f.parent_id);
-  return f.name === FILED_FOLDER && !!parent && !parent.parent_id && parent.name === "inbox";
+  return f.name === FILED_FOLDER && !!parent && isInternalRoot(parent);
 };
 
-// Hidden "_" folders (2.2) and everything under them are left out.
+// Hidden "_" folders (2.2) and everything under them are left out, except _internal
+// at the top level (2.4.4 F2), the one "_" folder shown.
 export function treeFolders(folders) {
   const byId = new Map(folders.map((f) => [f.id, f]));
   const hidden = (f) => {
-    for (let cur = f; cur; cur = byId.get(cur.parent_id)) if (cur.name.startsWith("_")) return true;
+    for (let cur = f; cur; cur = byId.get(cur.parent_id)) {
+      if (cur.name.startsWith("_") && !isInternalRoot(cur)) return true;
+    }
     return false;
   };
   return folders.filter((f) => !hidden(f));
 }
 
-// Children of a folder (null = top level). Top level: inbox first, then A-Z.
+// Children of a folder (null = top level). Top level: inbox first, then A-Z, _internal last.
 export function childFolders(folders, parentId) {
   return folders
     .filter((f) => (f.parent_id || null) === (parentId || null))
     .sort((a, b) => {
       if (!parentId) {
+        if (isInternalRoot(a) !== isInternalRoot(b)) return isInternalRoot(a) ? 1 : -1;
         if (a.name === "inbox") return -1;
         if (b.name === "inbox") return 1;
       }
       return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
     });
+}
+
+// The folder the "Archive" button moves inbox notes to (2.4.4 N8).
+export function filedFolder(folders) {
+  const root = folders.find(isInternalRoot);
+  return root ? folders.find((f) => f.parent_id === root.id && f.name === FILED_FOLDER) || null : null;
+}
+
+export const inboxFolder = (folders) => folders.find((f) => !f.parent_id && f.name === "inbox") || null;
+
+// 2.4.4 N7: why a drag-and-drop move isn't allowed (same rules as the Move dialog), or "".
+export function dropError(folders, notesByFolder, item, targetId) {
+  if (item.kind === "note" && targetId === null) return "A note must be inside a folder";
+  const t = moveTargets(folders, notesByFolder, item).find((x) => (x.id || null) === (targetId || null));
+  if (!t) return "Can't move there";
+  return t.disabled ? t.why : "";
 }
 
 export function folderPath(folders, id) {

@@ -3,7 +3,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, ChevronDown, Check, Trash2 } from "lucide-react";
 import { CategoryDot, CategoryPicker } from "./CategoryDot";
-import { CATEGORY_COLORS } from "../lib/utils";
+import { CATEGORY_COLORS, staleBadge } from "../lib/utils";
 
 const STATUS_MOVE_OPTIONS = {
   active: [{ label: "Move to Backlog", value: "backlog" }, { label: "Move to Expired", value: "expired" }],
@@ -30,7 +30,8 @@ export function TaskRow({ task, section, onUpdate, onResetStale, onDelete, onOpe
   };
 
   const isDone = section === "done";
-  const { bg } = CATEGORY_COLORS[task.category] || CATEGORY_COLORS.gray;
+  const color = CATEGORY_COLORS[task.category] || CATEGORY_COLORS.gray;
+  const badge = staleBadge(task, section);
 
   const handleTitleBlur = () => {
     setEditingTitle(false);
@@ -134,9 +135,12 @@ export function TaskRow({ task, section, onUpdate, onResetStale, onDelete, onOpe
       <div className="relative shrink-0">
         <button
           onClick={() => setShowCategoryPicker((v) => !v)}
-          className={`w-6 h-6 rounded ${bg} hover:opacity-80 transition-opacity`}
-          title="Category"
-        />
+          className={`w-6 h-6 rounded ${color.bg} inline-flex items-center justify-center hover:opacity-80 transition-opacity`}
+          title={`Color: ${color.label}`}
+          aria-label={`Color: ${color.label}`}
+        >
+          {color.letter && <span className="text-[12px] font-bold leading-none text-white">{color.letter}</span>}
+        </button>
         {showCategoryPicker && (
           <div className="absolute z-20 right-0 top-8 bg-white border border-gray-100 rounded-lg shadow-lg p-2">
             <CategoryPicker
@@ -150,24 +154,19 @@ export function TaskRow({ task, section, onUpdate, onResetStale, onDelete, onOpe
         )}
       </div>
 
-      {/* Days stale */}
-      <div className="relative shrink-0">
+      {/* Days stale (2.4.4 A2/A6: gray 0-6, yellow 7-13, orange 14-29, red 30-89; none on Done) */}
+      <div className="relative shrink-0 min-w-8 flex justify-center">
+        {badge && (
         <button
           onClick={() => setShowStaleMenu((v) => !v)}
           title="Click to manage stale"
-          className={`w-8 text-center text-xs font-semibold rounded px-1 py-0.5 transition-colors ${
-            task.never_stale
-              ? "bg-gray-100 text-gray-400 hover:bg-gray-200"
-              : task.days_stale >= 5
-              ? "bg-red-100 text-red-600 hover:bg-red-200"
-              : task.days_stale >= 3
-              ? "bg-yellow-100 text-yellow-700 hover:bg-yellow-200"
-              : "bg-gray-100 text-gray-500 hover:bg-gray-200"
-          }`}
+          data-stale={badge.level}
+          className={`min-w-8 whitespace-nowrap text-center text-xs font-semibold rounded px-1 py-0.5 transition-colors ${badge.cls}`}
         >
-          {task.never_stale ? "—" : task.days_stale}
+          {badge.text}
         </button>
-        {showStaleMenu && (
+        )}
+        {showStaleMenu && badge && (
           <div className="absolute z-20 right-0 top-7 bg-white border border-gray-100 rounded-lg shadow-lg py-1 min-w-32">
             <button
               className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
